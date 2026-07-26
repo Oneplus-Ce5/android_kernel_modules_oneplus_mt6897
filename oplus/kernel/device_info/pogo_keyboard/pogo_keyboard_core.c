@@ -33,6 +33,8 @@
 #define KB_SN_HIDE_BIT_START   7
 #define KB_SN_HIDE_BIT_LEN  12
 #define KB_SN_HIDE_STAR_ASCII  42
+
+
 struct pogo_keyboard_data *pogo_keyboard_client = NULL;
 //for trx test
 static int test_fail_sum = 0;
@@ -50,7 +52,6 @@ char TAG[60] = { 0 };
 //but host only wait 200ms after keyboard attechment is finished.
 //note the host timer is 50ms.
 int dfu_boot = 0;
-int dfu_first_get_heart = 0;
 int tp_ota_status = 0;
 int max_disconnect_count = 10;
 static int max_plug_in_disconnect_count = 40;
@@ -329,12 +330,180 @@ static int upload_pogopin_kevent_data(unsigned char *payload)
     kfree(user_msg_info);
     return ret;
 }
+
+static void handle_battery_info(char *buf, struct pogo_keyboard_data *client)
+{
+    kb_info("keyboard batt level:%d charge:%d state:0x%x\n",
+           buf[4], (buf[5] >> 4) & 0x03, buf[5]);
+    client->pogo_battery_power_level = (u8)buf[4];
+}
+
+static void handle_serial_number(char *buf, struct pogo_keyboard_data *client)
+{
+    int sn_len = (buf[3] > DEFAULT_SN_LEN) ? DEFAULT_SN_LEN : buf[3];
+    int ret = memcmp(client->report_sn, &buf[4], sn_len);
+
+    if (ret == 0 && sn_report_count >= 2) {
+        kb_info("%s:same keyboard SN ,not report\n", __func__);
+        return;
+    }
+
+    if (ret != 0) {
+        sn_report_count = 0;
+    }
+
+    memset(client->report_sn, 0, sizeof(client->report_sn));
+    memcpy(client->report_sn, &buf[4], sn_len);
+    pogo_keyboard_event_send(KEYBOARD_REPORT_SN_EVENT);
+}
+
+static void handle_kblog(char *buf, struct pogo_keyboard_data *client)
+{
+    if (pogo_keyboard_client->crc_ibm_init_val == 0xA5C9) {//only dunhuang use
+        if (buf[3] > KBLOG_LEN_MAX) {
+            kb_err("%s %d, log len too long!!!\n", __func__, __LINE__);
+        } else {
+            pogo_keyboard_client->kblog_len = buf[3];
+            memset(pogo_keyboard_client->report_kblog, 0, sizeof(pogo_keyboard_client->report_kblog));
+            memcpy(pogo_keyboard_client->report_kblog, &buf[4], pogo_keyboard_client->kblog_len);
+            pogo_keyboard_event_send(KEYBOARD_REPORT_KBLOG_EVENT);
+        }
+    }
+}
+
+static void handle_touchpad_status(char *buf, struct pogo_keyboard_data *client)
+{
+    client->touchpad_disable_state = buf[4];
+    kb_debug("%s %d, touchpad_disable_state : %d\n", __func__, __LINE__, buf[4]);
+}
+
+static void handle_report_kbver(char *buf, struct pogo_keyboard_data *client)
+{
+    if (buf[3] < DEFAULT_KBVER_LEN || buf[3] > KBVER_LEN_MAX) {
+        kb_err("%s %d, get keyboard version is not right format!!!\n", __func__, __LINE__);
+    } else {
+        pogo_keyboard_client->kbver_len = buf[3] - 1;
+        memset(pogo_keyboard_client->report_kbver, 0, sizeof(pogo_keyboard_client->report_kbver));
+        memcpy(pogo_keyboard_client->report_kbver, &buf[4], pogo_keyboard_client->kbver_len);
+        pogo_keyboard_event_send(KEYBOARD_REPORT_KBVER_EVENT);
+    }
+}
+
+static void handle_dfu_ota_start(char *buf, struct pogo_keyboard_data *client)
+{
+    if (pogo_keyboard_client->pogopin_ota_dfu) {
+        kb_debug("%s %d, dfu ota start...\n", __func__, __LINE__);
+        max_disconnect_count = 40; //2s
+    }
+}
+
+static void handle_dfu_ota_reset(char *buf, struct pogo_keyboard_data *client)
+{
+    if (pogo_keyboard_client->pogopin_ota_dfu) {
+        kb_debug("%s %d, dfu ota reset...\n", __func__, __LINE__);
+        max_disconnect_count = 400;//20s
+    }
+}
+
+static void handle_tp_ota_start(char *buf, struct pogo_keyboard_data *client)
+{
+    if (pogo_keyboard_client->pogopin_ota_dfu) {
+        kb_debug("%s %d, tp ota start...\n", __func__, __LINE__);
+        tp_ota_status = 1;
+        max_disconnect_count = 300;
+    }
+}
+
+static void handle_tp_ota_end(char *buf, struct pogo_keyboard_data *client)
+{
+    if (pogo_keyboard_client->pogopin_ota_dfu) {
+        kb_debug("%s %d, tp ota end...\n", __func__, __LINE__);
+        tp_ota_status = 0;
+        max_disconnect_count = 10;
+    }
+}
+
+
+static const CommandHandler cmd_handlers[] = {
+    // battery
+    {
+        ONE_WIRE_BUS_PACKET_USER_GENERAL_ACK_CMD,
+        ONE_WIRE_BUS_PACKET_USER_GENERAL_BATTERY_STATUS_CMD,
+        NULL,
+        0,
+        handle_battery_info
+    },
+    // SN
+    {
+        ONE_WIRE_BUS_PACKET_USER_GENERAL_ACK_CMD,
+        ONE_WIRE_BUS_PACKET_USER_GENERAL_SN_CMD,
+        NULL,
+        0,
+        handle_serial_number
+    },
+    // KBLOG
+    {
+        ONE_WIRE_BUS_PACKET_USER_GENERAL_ACK_CMD,
+        0x10,
+        NULL,
+        0,
+        handle_kblog
+    },
+    // TP STATUS
+    {
+        ONE_WIRE_BUS_PACKET_USER_GENERAL_ACK_CMD,
+        ONE_WIRE_BUS_PACKET_USER_GENERAL_TP_STATUS_CMD,
+        (uint8_t[]){0x3b, 0x03, 0x0c, 0x01},
+        4,
+        handle_touchpad_status
+    },
+    // report kbver
+    {
+        ONE_WIRE_BUS_PACKET_USER_PASSTHROUGH_ACK_CMD,
+        ONE_WIRE_BUS_PACKET_USER_PASSTHROUGH_KBVER_CMD,
+        NULL,
+        0,
+        handle_report_kbver
+    },
+    // OTA
+    {
+        ONE_WIRE_BUS_PACKET_USER_PASSTHROUGH_CMD,
+        ONE_WIRE_BUS_PACKET_USER_PASSTHROUGH_DFU_OTA_CMD,
+        (uint8_t[]){0x38, 0x04, 0x0a, 0x02, 0x06, 0x01, 0x05, 0xd5},
+        8,
+        handle_dfu_ota_start
+    },
+    {
+        ONE_WIRE_BUS_PACKET_USER_PASSTHROUGH_ACK_CMD,
+        ONE_WIRE_BUS_PACKET_USER_PASSTHROUGH_DFU_OTA_CMD,
+        (uint8_t[]){0x39, 0x05, 0x0a, 0x03, 0x60, 0x04, 0x01, 0x9b, 0x5a},
+        9,
+        handle_dfu_ota_reset
+    },
+    {
+        ONE_WIRE_BUS_PACKET_USER_GENERAL_ACK_CMD,
+        ONE_WIRE_BUS_PACKET_USER_GENERAL_TP_OTA_DFU_CMD,
+        (uint8_t[]){0x3b, 0x03, 0x18, 0x01, 0x01},
+        5,
+        handle_tp_ota_start
+    },
+    {
+        ONE_WIRE_BUS_PACKET_USER_GENERAL_ACK_CMD,
+        ONE_WIRE_BUS_PACKET_USER_GENERAL_TP_OTA_STATUS_CMD,
+        (uint8_t[]){0x3b, 0x03, 0x16, 0x01, 0x01},
+        5,
+        handle_tp_ota_end
+    },
+    // END
+    {
+        0, 0, NULL, 0, NULL
+    }
+};
+
 // handle uart received data. NOTE: called by uart rx interrupt handler.
 static int pogo_keyboard_mod_data_process(char *buf, int len)
 {
     int value = buf[0];
-    int sn_len = 0;
-    int ret;
 
     pogo_keyboard_client->disconnect_count = 0;
     switch (value) {
@@ -371,18 +540,9 @@ static int pogo_keyboard_mod_data_process(char *buf, int len)
 
                 kb_info("%s %d plug in\n", __func__, __LINE__);
                 pogo_keyboard_client->plug_in_count = 0; // reset heartbeat counter.
-                if (pogo_keyboard_client->pogopin_ota_dfu) {
-                    if (dfu_first_get_heart == 0) {
-                        dfu_first_get_heart = 1;
-                        max_disconnect_count = 300;//15s
-                    } else if (tp_ota_status == 1 || tp_ota_status == 2) {
-                        //kb plugout when tp ota
-                        max_disconnect_count = 300;//15s
-                        tp_ota_status = 0;
-                    } else {
-                        max_disconnect_count = 10;
-                        max_plug_in_disconnect_count = 40;// reset heartbeat_hrtimer to 2s
-                    }
+                if (pogo_keyboard_client->pogopin_ota_dfu && tp_ota_status == 0) {
+                    max_disconnect_count = 10;
+                    max_plug_in_disconnect_count = 40;// reset heartbeat_hrtimer to 2s
                 }
                 pogo_keyboard_event_send(KEYBOARD_PLUG_IN_EVENT);
 
@@ -400,17 +560,9 @@ static int pogo_keyboard_mod_data_process(char *buf, int len)
                     }
                     pogo_keyboard_client->pogo_keyboard_status &= ~KEYBOARD_CONNECT_STATUS;
                     pogo_keyboard_client->plug_in_count = 0;
-                    if (pogo_keyboard_client->pogopin_ota_dfu) {
-                        if (tp_ota_status == 1) {
-                            //kb plugout when tp ota
-                            max_disconnect_count = 300;//15s
-                        } else if (tp_ota_status == 2) {
-                            max_disconnect_count = 300;//15s
-                            tp_ota_status = 0;
-                        } else {
-                            max_disconnect_count = 10;
-                            max_plug_in_disconnect_count = 40;// reset heartbeat_hrtimer to 2s
-                        }
+                    if (pogo_keyboard_client->pogopin_ota_dfu && tp_ota_status == 0) {
+                        max_disconnect_count = 10;
+                        max_plug_in_disconnect_count = 40;// reset heartbeat_hrtimer to 2s
                     }
                     kb_info("%s %d quick plug out and quick plug in\n", __func__, __LINE__);
                     pogo_keyboard_event_send(KEYBOARD_PLUG_IN_EVENT);
@@ -473,66 +625,14 @@ static int pogo_keyboard_mod_data_process(char *buf, int len)
                 }
             }
 
-            if (value == ONE_WIRE_BUS_PACKET_USER_GENERAL_ACK_CMD && buf[2] == 0x0e) {
-                kb_info("keyboard batt level:%d charge:%d state:0x%x\n", buf[4], (buf[5] >> 4) & 0x03, buf[5]);
-                pogo_keyboard_client->pogo_battery_power_level = (u8)buf[4];
-            } else if(value == ONE_WIRE_BUS_PACKET_USER_GENERAL_ACK_CMD && buf[2] == 0x0b) {
-                sn_len = (buf[3] > DEFAULT_SN_LEN) ? DEFAULT_SN_LEN : buf[3];
-                ret = memcmp(pogo_keyboard_client->report_sn, &buf[4], sn_len);
-                if (ret == 0 && sn_report_count >= 2) {
-                    kb_info("%s:same keyboard SN ,not report\n", __func__);
-                    break;
-                } else if(ret != 0) {
-                    sn_report_count = 0;
-                }
-                memset(pogo_keyboard_client->report_sn, 0, sizeof(pogo_keyboard_client->report_sn));
-                memcpy(pogo_keyboard_client->report_sn, &buf[4], sn_len);
-                pogo_keyboard_event_send(KEYBOARD_REPORT_SN_EVENT);
-            }
-            if (pogo_keyboard_client->pogopin_fw_support &&
-                value == ONE_WIRE_BUS_PACKET_USER_PASSTHROUGH_ACK_CMD && buf[2] == 0x08) {
-                if (buf[3] < DEFAULT_KBVER_LEN || buf[3] > KBVER_LEN_MAX) {
-                    kb_err("%s %d, get keyboard version is not right format!!!\n", __func__, __LINE__);
-                } else {
-                    pogo_keyboard_client->kbver_len = buf[3] - 1;
-                    memset(pogo_keyboard_client->report_kbver, 0, sizeof(pogo_keyboard_client->report_kbver));
-                    memcpy(pogo_keyboard_client->report_kbver, &buf[4], pogo_keyboard_client->kbver_len);
-                    pogo_keyboard_event_send(KEYBOARD_REPORT_KBVER_EVENT);
-                }
-            }
-            if (pogo_keyboard_client->pogopin_ota_dfu &&
-                value == ONE_WIRE_BUS_PACKET_USER_PASSTHROUGH_CMD && buf[2] == 0x0A) {
-                char ota_start_buf[] = { 0x38, 0x04, 0x0a, 0x02, 0x06, 0x01, 0x05, 0xd5 };
-                if (memcmp(buf, ota_start_buf, sizeof(ota_start_buf)) == 0) {
-                    kb_err("%s %d, dfu ota start...\n", __func__, __LINE__);
-                    max_disconnect_count = 40; //2s
-                }
-            }
-            if (pogo_keyboard_client->pogopin_ota_dfu &&
-                value == ONE_WIRE_BUS_PACKET_USER_PASSTHROUGH_ACK_CMD && buf[2] == 0x0A) {
-                char ota_reset_buf[] = { 0x39, 0x05, 0x0a, 0x03, 0x60, 0x04, 0x01, 0x9b, 0x5a };
-                if (memcmp(buf, ota_reset_buf, sizeof(ota_reset_buf)) == 0) {
-                    kb_err("%s %d, dfu ota reset...\n", __func__, __LINE__);
-                    max_disconnect_count = 160;//8s
-                }
-            }
-            if (pogo_keyboard_client->pogopin_ota_dfu &&
-                value == ONE_WIRE_BUS_PACKET_USER_GENERAL_ACK_CMD && buf[2] == 0x16) {
-                char tp_ota_ack[] = { 0x3b, 0x03, 0x16, 0x01, 0x01 };
-                if (memcmp(buf, tp_ota_ack, sizeof(tp_ota_ack)) == 0) {
-                    tp_ota_status = 3;
-                    max_disconnect_count = 10;
-                }
-            }
-            //report log
-            if (value == ONE_WIRE_BUS_PACKET_USER_GENERAL_ACK_CMD && buf[2] == 0x10) {
-                if (buf[3] > KBLOG_LEN_MAX) {
-                    kb_err("%s %d, log len too long!!!\n", __func__, __LINE__);
-                } else {
-                    pogo_keyboard_client->kblog_len = buf[3];
-                    memset(pogo_keyboard_client->report_kblog, 0, sizeof(pogo_keyboard_client->report_kblog));
-                    memcpy(pogo_keyboard_client->report_kblog, &buf[4], pogo_keyboard_client->kblog_len);
-                    pogo_keyboard_event_send(KEYBOARD_REPORT_KBLOG_EVENT);
+            for (size_t i = 0; i < ARRAY_SIZE(cmd_handlers); i++) {
+                const CommandHandler *h = &cmd_handlers[i];
+                if (value == h->main_cmd && buf[2] == h->sub_cmd) {
+                    if (h->ack == NULL ||
+                        (h->ack_len > 0 && memcmp(buf, h->ack, h->ack_len) == 0)) {
+                        h->handler(buf, pogo_keyboard_client);
+                        break;
+                    }
                 }
             }
             break;
@@ -552,13 +652,15 @@ bool pogo_keyboard_data_is_valid(char *buf, int len)
     }
     flag = buf[2];
     crc16 = (buf[len - 5] << 8) | buf[len - 4];
-    kb_debug("flag:%2x crc16:%4x cal_crc:%4x\n", flag, crc16, app_crc16_get(buf, len - 5, CRC_TYPE_IBM));
     if (flag == ONE_WIRE_BUS_PACKET_KEYBOARD_ADDR || flag == ONE_WIRE_BUS_PACKET_PAD_ADDR) {
-        if (crc16 == app_crc16_get(buf, len - 5, CRC_TYPE_IBM))
+        if (crc16 == app_crc16_get(buf, len - 5, CRC_TYPE_IBM)) {
             return true;
-        else
+        } else {
+            kb_debug("flag:%2x crc16:%4x cal_crc:%4x\n", flag, crc16, app_crc16_get(buf, len - 5, CRC_TYPE_IBM));
             return false;
+        }
     } else {
+        kb_debug("flag:%2x\n", flag);
         return false;
     }
 }
@@ -596,7 +698,7 @@ int pogo_keyboard_recv(char *buf, int len)
     int i = 0;
     int ret = 0;
     unsigned char recv_decode_cnt = 0;
-    sprintf(TAG, "%s  %d recv ", __func__, __LINE__);
+    sprintf(TAG, "%s ", __func__);
     if (len > 1)
         pogo_keyboard_show_buf(buf, len);
 
@@ -697,13 +799,10 @@ int pogo_keyboard_write(void *buf, int len)
     int count = 3;
     void *pbuf = buf;
     char write_buf[255] = { 0 };
-    //char read_buf[255] = {0};
     int write_len = 0;
     int i = 0;
-    sprintf(TAG, "%s text %d", __func__, __LINE__);
-    pogo_keyboard_info_buf(pbuf, len);
+
     memset(pogo_keyboard_client->write_buf, 0, sizeof(pogo_keyboard_client->write_buf));
-    //memcpy(pogo_keyboard_client->write_buf, buf, len);
     ret = uart_package_data(pbuf, len, write_buf, &write_len);
     if (ret) {
         kb_err("%s %d err\r\n", __func__, __LINE__);
@@ -733,14 +832,14 @@ int pogo_keyboard_write(void *buf, int len)
         return -1;
     }
 
-    kb_debug("%s %d  %2x %2x\n", __func__, __LINE__, pogo_keyboard_client->write_buf[out_len - 2], pogo_keyboard_client->write_check_buf[out_len - 2]);
     if (pogo_keyboard_client->write_buf[0] == pogo_keyboard_client->write_check_buf[0] &&
         pogo_keyboard_client->write_buf[out_len - 2] == pogo_keyboard_client->write_check_buf[out_len - 2]) { //compare cmd and crc
         ret = 0;
-        kb_debug("%s %d is same,write %d data ok ret:%d i:%d!\n", __func__, __LINE__, out_len, ret, i);
     } else {
         ret = -1;
-        kb_err("%s %d is not same %d data err!\n", __func__, __LINE__, out_len);
+        kb_err("%s %d cmd or crc not same, write_buf:0x%2x,0x%2x, write_check_buf:0x%2x,0x%2x\n", __func__, __LINE__,
+            pogo_keyboard_client->write_buf[0], pogo_keyboard_client->write_check_buf[0],
+            pogo_keyboard_client->write_buf[out_len - 2], pogo_keyboard_client->write_check_buf[out_len - 2]);
     }
 
     pogo_keyboard_client->write_len = 0;
@@ -750,29 +849,25 @@ int pogo_keyboard_write(void *buf, int len)
 
 int pogo_keyboard_read(void *buf, int *r_len)
 {
-
-    kb_debug("%s %d start\r\n", __func__, __LINE__);
     pogo_keyboard_client->read_flag = 1;
     wait_event_interruptible_timeout(read_waiter, pogo_keyboard_client->read_flag != 1, HZ / 10);//timeout 100ms
 
     if (pogo_keyboard_client->read_flag == 1) {
-        kb_debug("%s %d read_flag:%d  \r\n", __func__, __LINE__, pogo_keyboard_client->read_flag);
+        kb_debug("%s %d read_flag:%d\n", __func__, __LINE__, pogo_keyboard_client->read_flag);
     }
     if (pogo_keyboard_client->read_len <= 0) {
-        kb_err("%s %d read_len:%d  err\r\n", __func__, __LINE__, pogo_keyboard_client->read_len);
+        kb_err("%s %d read_len:%d  err\n", __func__, __LINE__, pogo_keyboard_client->read_len);
         pogo_keyboard_client->read_flag = 0;
         return -1;
     }
-    kb_info("%s %d read_flag:%d len:%d ok\r\n", __func__, __LINE__, pogo_keyboard_client->read_flag, pogo_keyboard_client->read_len);
-
+    //kb_info("%s %d read_flag:%d len:%d ok\n", __func__, __LINE__, pogo_keyboard_client->read_flag, pogo_keyboard_client->read_len);
 
     memcpy(buf, pogo_keyboard_client->read_buf, pogo_keyboard_client->read_len);
     *r_len = pogo_keyboard_client->read_len;
 
-
     memset(pogo_keyboard_client->read_buf, 0, sizeof(pogo_keyboard_client->read_buf));
-    sprintf(TAG, "%s text %d", __func__, __LINE__);
-    pogo_keyboard_show_buf(buf, *r_len);
+    //sprintf(TAG, "%s text %d", __func__, __LINE__);
+    //pogo_keyboard_show_buf(buf, *r_len);
     pogo_keyboard_client->read_len = 0;
     memset(pogo_keyboard_client->read_buf, 0, UART_BUFFER_SIZE);
 
@@ -805,10 +900,10 @@ int pogo_keyboard_write_and_read(void *w_buf, int w_len, void *r_buf, int *r_len
     }
     pm_relax(&pogo_keyboard_client->plat_dev->dev);
     if (i >= count) {
-        kb_err("%s %d  ret:%d i:%d err\r\n", __func__, __LINE__, ret, i);
+        kb_err("%s %d  ret:%d i:%d err\n", __func__, __LINE__, ret, i);
         return ret;
     }
-    kb_debug("%s %d ret:%d i:%d ok\r\n", __func__, __LINE__, ret, i);
+    //kb_debug("%s %d ret:%d i:%d ok\n", __func__, __LINE__, ret, i);
     return 0;
 }
 
@@ -901,6 +996,7 @@ static int pogo_keyboard_set_touch_status(bool state)
 {
     char write_buf[] = {ONE_WIRE_BUS_PACKET_USER_GENERAL_CMD, 0x03, 0x11, 0x01, 0x00};
     char buf[] = {ONE_WIRE_BUS_PACKET_USER_GENERAL_ACK_CMD, 0x03, 0x11, 0x01, 0x01};
+    char buf2[] = {ONE_WIRE_BUS_PACKET_USER_GENERAL_ACK_CMD, 0x03, 0x0c, 0x01, 0x01};
     char temp[128] = {0};
     int read_len = 0;
     int count = 3;
@@ -909,8 +1005,44 @@ static int pogo_keyboard_set_touch_status(bool state)
     if (state) {
         //set tp disable
         write_buf[4] = 0x01;
+        buf2[4] = 0x01;
     } else {
         //set tp enable
+        write_buf[4] = 0x00;
+        buf2[4] = 0x00;
+    }
+
+    for (i = 0; i < count; i++) {
+        ret = pogo_keyboard_write_and_read(write_buf, sizeof(write_buf), temp, &read_len);
+        if (ret < 0) {
+            kb_err("%s %d err:ret:%d \n", __func__, __LINE__, ret);
+            continue;
+        }
+        if ((memcmp(temp, buf2, sizeof(buf2)) == 0) || (memcmp(temp, buf, sizeof(buf)) == 0)) {
+            break;
+        }
+    }
+    if (i >= count) {
+        kb_err("%s %d err:ret:%d \n", __func__, __LINE__, ret);
+        return -1;
+    }
+    return 0;
+}
+
+static int pogo_keyboard_set_touch_gesture(bool state)
+{
+    char write_buf[] = {ONE_WIRE_BUS_PACKET_USER_GENERAL_CMD, 0x03, 0x17, 0x01, 0x00};
+    char buf[] = {ONE_WIRE_BUS_PACKET_USER_GENERAL_ACK_CMD, 0x03, 0x17, 0x01, 0x01};
+    char temp[128] = {0};
+    int read_len = 0;
+    int count = 3;
+    int ret = 0, i = 0;
+
+    if (state) {
+        //set touch gesture enable
+        write_buf[4] = 0x01;
+    } else {
+        //set touch gesture disable
         write_buf[4] = 0x00;
     }
 
@@ -966,9 +1098,6 @@ static int pogo_keyboard_set_led(char event)
     int ret = 0;
     char led_buf[] = { ONE_WIRE_BUS_PACKET_PARAM_SET_CMD, 0x06, 0x0D, 0x04, 0x00, 0x00, 0x00, 0x00 };
 
-    kb_debug("%s %d pogo_keyboard_event:%d  pogo_keyboard_status:0x%02x\n", __func__, __LINE__, event, pogo_keyboard_client->pogo_keyboard_status);
-
-
     if (pogo_keyboard_client->pogo_keyboard_status & KEYBOARD_CAPSLOCK_ON_STATUS) {
         led_buf[4] = 0x01;
     }
@@ -979,13 +1108,9 @@ static int pogo_keyboard_set_led(char event)
         led_buf[7] = 0x01;
     }
 
-    kb_debug("%s %d pogo_keyboard_event:%d  pogo_keyboard_status:0x%02x\n", __func__, __LINE__, event, pogo_keyboard_client->pogo_keyboard_status);
-
-    // if(event >= KEYBOARD_CAPSLOCK_ON_EVENT)
     mdelay(15);
     switch (event) {
         case  KEYBOARD_HOST_LCD_ON_EVENT:
-            kb_debug("%s %d %d\r\n", __func__, __LINE__, event);
             ret = pogo_keyboard_write(led_buf, sizeof(led_buf));
             if (ret) {
                 kb_err("%s %d err\r\n", __func__, __LINE__);
@@ -993,109 +1118,81 @@ static int pogo_keyboard_set_led(char event)
             }
             break;
         case KEYBOARD_HOST_LCD_OFF_EVENT:
-            kb_debug("%s %d %d\r\n", __func__, __LINE__, event);
             memset(&led_buf[4], 0, 4);
             ret = pogo_keyboard_write(led_buf, sizeof(led_buf));
             if (ret) {
                 kb_err("%s %d err\r\n", __func__, __LINE__);
-                //return ret;
+                return ret;
             }
             break;
         case KEYBOARD_PLUG_IN_EVENT:
-            kb_debug("%s %d %d\r\n", __func__, __LINE__, event);;
             ret = pogo_keyboard_write(led_buf, sizeof(led_buf));
             if (ret) {
                 kb_err("%s %d err\r\n", __func__, __LINE__);
-                //return ret;
+                return ret;
             }
             break;
         case KEYBOARD_PLUG_OUT_EVENT:  /* for pre development test*/
-            kb_debug("%s %d %d\r\n", __func__, __LINE__, event);
             memset(&led_buf[4], 0, 4);
             ret = pogo_keyboard_write(led_buf, sizeof(led_buf));
             if (ret) {
                 kb_err("%s %d err\r\n", __func__, __LINE__);
-                //return ret;
+                return ret;
             }
             break;
 
         case KEYBOARD_CAPSLOCK_ON_EVENT:
-            kb_debug("%s %d %d\r\n", __func__, __LINE__, event);
-
             led_buf[4] = 0x01;
             ret = pogo_keyboard_write(led_buf, sizeof(led_buf));
             if (ret) {
                 kb_err("%s %d err\r\n", __func__, __LINE__);
-                //return ret;
+                return ret;
             }
-
             break;
         case KEYBOARD_CAPSLOCK_OFF_EVENT:
-            kb_debug("%s %d %d\r\n", __func__, __LINE__, event);
-
             led_buf[4] = 0x00;
             ret = pogo_keyboard_write(led_buf, sizeof(led_buf));
             if (ret) {
                 kb_err("%s %d err\r\n", __func__, __LINE__);
-                //return ret;
+                return ret;
             }
-
             break;
-
-
         case KEYBOARD_MUTEDISABLE_ON_EVENT:
-            kb_debug("%s %d %d\r\n", __func__, __LINE__, event);
-
             led_buf[6] = 0x01;
             ret = pogo_keyboard_write(led_buf, sizeof(led_buf));
             if (ret) {
                 kb_err("%s %d err\r\n", __func__, __LINE__);
-                //return ret;
+                return ret;
             }
-
             break;
         case KEYBOARD_MUTEDISABLE_OFF_EVENT:
-            kb_debug("%s %d %d\r\n", __func__, __LINE__, event);
-
             led_buf[6] = 0x00;
             ret = pogo_keyboard_write(led_buf, sizeof(led_buf));
             if (ret) {
                 kb_err("%s %d err\r\n", __func__, __LINE__);
-                //return ret;
+                return ret;
             }
-
-
             break;
-
         case KEYBOARD_MICDISABLE_ON_EVENT:
-            kb_debug("%s %d %d\r\n", __func__, __LINE__, event);
-
             led_buf[7] = 0x01;
             ret = pogo_keyboard_write(led_buf, sizeof(led_buf));
             if (ret) {
                 kb_err("%s %d err\r\n", __func__, __LINE__);
                 return ret;
             }
-
             break;
         case KEYBOARD_MICDISABLE_OFF_EVENT:
-            kb_debug("%s %d %d\r\n", __func__, __LINE__, event);
-
             led_buf[7] = 0x00;
             ret = pogo_keyboard_write(led_buf, sizeof(led_buf));
             if (ret) {
                 kb_err("%s %d err\r\n", __func__, __LINE__);
-                //return ret;
+                return ret;
             }
-
             break;
         default:
             kb_err("%s %d no event to do err\r\n", __func__, __LINE__);
             break;
     }
-    sprintf(TAG, "%s %d", __func__, __LINE__);
-    pogo_keyboard_show_buf(led_buf, sizeof(led_buf));
-    kb_debug("%s %d pogo_keyboard_event:%d  pogo_keyboard_status:0x%02x\n", __func__, __LINE__, event, pogo_keyboard_client->pogo_keyboard_status);
     return ret;
 }
 
@@ -1109,7 +1206,6 @@ static int pogo_keyboard_set_lcd_state(bool state)
     int read_len = 0;
     int i = 0;
 
-    kb_debug("%s %d state:%d\r\n", __func__, __LINE__, state);
     if (state) {
         write_buf[4] = 0x00;
         buf[4] = 0x00;
@@ -1133,11 +1229,6 @@ static int pogo_keyboard_set_lcd_state(bool state)
         kb_err("%s %d err ret:0x%02x status:%d\n", __func__, __LINE__, ret, read_buf[5]);
         return ret;
     }
-
-    sprintf(TAG, "%s %d", __func__, __LINE__);
-    pogo_keyboard_show_buf(read_buf, read_len);
-    kb_debug("%s %d ok ret:0x%02x status:%d\n", __func__, __LINE__, ret, read_buf[5]);
-
     return 0;
 }
 
@@ -1174,8 +1265,6 @@ void pogo_keyboard_led_report(int key_value)
     char value = 0;
     if (!(key_value == KEY_CAPSLOCK || key_value == KEY_MUTE || key_value == KEY_MICDISABLE))
         return;
-    kb_debug("%s %d key_value:%d\r\n", __func__, __LINE__, key_value);
-
     // NOTE: currently caps lock led is controlled by upper system layer while nothing is done here.
     // should other leds follow the same? need further consideration in the future.
     if (key_value == KEY_CAPSLOCK) {
@@ -1185,8 +1274,7 @@ void pogo_keyboard_led_report(int key_value)
         } else {
             pogo_keyboard_client->pogo_keyboard_status &= (~KEYBOARD_CAPSLOCK_ON_STATUS);
         }
-
-        kb_debug("%s %d key_value:%d value:%d\r\n", __func__, __LINE__, key_value, value);
+        kb_debug("%s %d KEY_CAPSLOCK\n", __func__, __LINE__);
 
     } else if (key_value == KEY_MUTE) {
         if ((pogo_keyboard_client->pogo_keyboard_status & KEYBOARD_MUTEDISABLE_ON_STATUS) == 0) {
@@ -1196,7 +1284,7 @@ void pogo_keyboard_led_report(int key_value)
         }
         value = pogo_keyboard_client->pogo_keyboard_status & KEYBOARD_MUTEDISABLE_ON_STATUS;
         input_event(pogo_keyboard_client->input_pogo_keyboard, EV_LED, LED_MUTE, !!value);
-        kb_debug("%s %d key_value:%d value:%d\r\n", __func__, __LINE__, key_value, value);
+        kb_debug("%s %d key_value:%d value:%d\n", __func__, __LINE__, key_value, value);
 
     } else if (key_value == KEY_MICDISABLE) {
         if ((pogo_keyboard_client->pogo_keyboard_status & KEYBOARD_MICDISABLE_ON_STATUS) == 0) {
@@ -1206,7 +1294,7 @@ void pogo_keyboard_led_report(int key_value)
         }
         value = pogo_keyboard_client->pogo_keyboard_status & KEYBOARD_MICDISABLE_ON_STATUS;
         input_event(pogo_keyboard_client->input_pogo_keyboard, EV_LED, LED_MIC_MUTE, !!value);
-        kb_debug("%s %d key_value:%d value:%d\r\n", __func__, __LINE__, key_value, value);
+        kb_debug("%s %d key_value:%d value:%d\n", __func__, __LINE__, key_value, value);
     }
 
 }
@@ -1257,12 +1345,12 @@ void pogo_keyboard_led_process(int code, int value)
 // monitor lcd/screen on/off state.
 void pogo_keyboard_sync_lcd_state(bool lcd_on_state)
 {
-    kb_debug("%s %d lcd_on_state:%d\n", __func__, __LINE__, lcd_on_state);
+    //kb_debug("%s %d lcd_on_state:%d\n", __func__, __LINE__, lcd_on_state);
     if (lcd_on_state) {
-        kb_info("%s %d pogo_keyboard goto wakeup\r\n", __func__, __LINE__);
+        kb_info("%s %d pogo_keyboard goto wakeup\n", __func__, __LINE__);
         pogo_keyboard_event_send(KEYBOARD_HOST_LCD_ON_EVENT);
     } else {
-        kb_info("%s %d pogo_keyboard goto sleep\r\n", __func__, __LINE__);
+        kb_info("%s %d pogo_keyboard goto sleep\n", __func__, __LINE__);
         pogo_keyboard_event_send(KEYBOARD_HOST_LCD_OFF_EVENT);
     }
 
@@ -1334,6 +1422,19 @@ static int pogo_keyboard_get_dts_info(struct platform_device *pdev)
         if (ret) {
             kb_err("%s %d read touchpad-xy-max err: %d\n", __func__, __LINE__, ret);
             return ret;
+        }
+        ret = of_property_read_u32_index(node, "touchpad-xy-resolution", 0, &pogo_keyboard_client->touchpad_x_resolution);
+        if (ret) {
+            kb_err("%s %d read touchpad-x-resolution err: %d, set default 0.\n", __func__, __LINE__, ret);
+            pogo_keyboard_client->touchpad_x_resolution = 0;
+        }
+        ret = of_property_read_u32_index(node, "touchpad-xy-resolution", 1, &pogo_keyboard_client->touchpad_y_resolution);
+        if (ret) {
+            kb_err("%s %d read touchpad-y-resolution err: %d, set default 0.\n", __func__, __LINE__, ret);
+            pogo_keyboard_client->touchpad_y_resolution = 0;
+        }
+        if (of_get_property(node, "touchpad-gesture-ignore", NULL)) {
+            pogo_keyboard_client->touchpad_gesture_ignore = 1;
         }
     }
 
@@ -1921,7 +2022,7 @@ static bool pogo_keyboard_touch_up(void)
     if (pogo_keyboard_client->touch_down) { //finger all up
         kb_debug("%s %d touch_down %d\n", __func__, __LINE__, pogo_keyboard_client->touch_down);
         input_mt_report_slot_state(pogo_keyboard_client->input_touchpad, MT_TOOL_FINGER, false);
-        input_report_key(pogo_keyboard_client->input_touchpad, BTN_TOOL_FINGER, 0);
+        reset_tool_buttons(pogo_keyboard_client->input_touchpad);
         for (i = 0; i < TOUCH_FINGER_MAX; i++) {
             if (BIT(i) & pogo_keyboard_client->touch_down) {
                 input_mt_slot(pogo_keyboard_client->input_touchpad, i);
@@ -1933,6 +2034,7 @@ static bool pogo_keyboard_touch_up(void)
         input_sync(pogo_keyboard_client->input_touchpad);
         pogo_keyboard_client->touch_temp = 0;
         pogo_keyboard_client->touch_down = 0;
+        pogo_keyboard_client->prev_finger_count = 0;
         kb_debug("%s %d finger all up\n", __func__, __LINE__);
         ret = true;
     }
@@ -1946,6 +2048,11 @@ static void pogo_keyboard_connect_send_uevent(void)
     char *keyboard_ble_name = NULL;
     int ret = 0;
 
+    if (!pogo_keyboard_client || !pogo_keyboard_client->pogo ||
+        !pogo_keyboard_client->pogo->uevent_dev) {
+        kb_err("%s: pogo_keyboard_client or pogo or uevent_dev is NULL \n", __func__);
+        return;
+    }
     snprintf(status_string, sizeof(status_string), "pogopin_status=%d",
         pogo_keyboard_client->pogo_keyboard_status & KEYBOARD_CONNECT_STATUS);
 
@@ -1958,7 +2065,7 @@ static void pogo_keyboard_connect_send_uevent(void)
 
     snprintf(sn_string, sizeof(sn_string), "report_sn=%s", pogo_keyboard_client->report_sn);
 
-    ret = kobject_uevent_env(&pogo_keyboard_client->uevent_dev->kobj, KOBJ_CHANGE, envp);
+    ret = kobject_uevent_env(&pogo_keyboard_client->pogo->uevent_dev->kobj, KOBJ_CHANGE, envp);
     if (ret) {
         kb_err("%s: kobject_uevent_fail, ret = %d", __func__, ret);
     }
@@ -1973,9 +2080,15 @@ static void pogo_keyboard_connect_send_nfc_uevent(void)
     char *envp[] = { nfc_string, NULL };
     int ret = 0;
 
+    if (!pogo_keyboard_client || !pogo_keyboard_client->nfc ||
+        !pogo_keyboard_client->nfc->uevent_dev) {
+        kb_err("%s: pogo_keyboard_client or nfc or uevent_dev is NULL \n", __func__);
+        return;
+    }
+
     snprintf(nfc_string, sizeof(nfc_string), "nfc_sta=%d", pogo_keyboard_client->nfc_status);
 
-    ret = kobject_uevent_env(&pogo_keyboard_client->uevent_nfc_dev->kobj, KOBJ_CHANGE, envp);
+    ret = kobject_uevent_env(&pogo_keyboard_client->nfc->uevent_dev->kobj, KOBJ_CHANGE, envp);
     if (ret) {
         kb_err("%s: kobject_uevent_fail, ret = %d", __func__, ret);
     }
@@ -2016,8 +2129,8 @@ static int pogo_keyboard_event_process(unsigned char pogo_keyboard_event)
                 pogo_keyboard_heartbeat_switch(1);
                 pogo_keyboard_client->poweroff_timer_check_count = 0;
                 pogo_keyboard_client->sync_lcd_state_cnt = 0;
+                pogo_keyboard_ver();
                 if (pogo_keyboard_client->pogopin_fw_support) {
-                    pogo_keyboard_ver();
                     pogo_keyboard_client->kpd_fw_status = FW_UPDATE_READY;
                     pogo_keyboard_client->fw_update_progress = 0;
                 }
@@ -2030,7 +2143,6 @@ static int pogo_keyboard_event_process(unsigned char pogo_keyboard_event)
 #ifdef CONFIG_POWER_CTRL_SUPPORT
                 // pogo_keyboard_power_enable(0);
 #endif
-                kb_debug("%s %d \n", __func__, __LINE__);
                 if (pogo_keyboard_client->pogopin_touch_support)
                     ret = pogo_keyboard_touch_up();
                 if (pogo_keyboard_key_up() || ret)
@@ -2039,7 +2151,6 @@ static int pogo_keyboard_event_process(unsigned char pogo_keyboard_event)
                 pogo_keyboard_client->pogo_keyboard_status &= ~KEYBOARD_CONNECT_STATUS;
                 pogo_keyboard_connect_send_uevent();
                 pogo_keyboard_client->keypad_pluginout_state = 0;//for factory test detect
-                kb_debug("%s %d \n", __func__, __LINE__);
             }
 
             break;
@@ -2115,6 +2226,7 @@ static int pogo_keyboard_event_process(unsigned char pogo_keyboard_event)
                 }
             }
             if (pogo_keyboard_client->pogopin_ota_dfu) {
+                tp_ota_status = 0;
                 max_disconnect_count = 10;
                 max_plug_in_disconnect_count = 40;
             }
@@ -2244,10 +2356,10 @@ int pogo_keyboard_write_callback(void *param, int enable)
 {
     if (enable == 1) {
         pogo_keyboard_enable_uart_tx(1);
-        kb_debug("%s %d write start\n", __func__, __LINE__);
+        //kb_debug("%s %d write start\n", __func__, __LINE__);
     } else if (enable == 0) {
         pogo_keyboard_enable_uart_tx(0);
-        kb_debug("%s %d write end\n", __func__, __LINE__);
+        //kb_debug("%s %d write end\n", __func__, __LINE__);
     } else {
         kb_err("%s %d  param err!\n", __func__, __LINE__);
         return -1;
@@ -2395,7 +2507,7 @@ static int pogo_keyboard_mtk_disp_notifier_callback(struct notifier_block *nb,
     int *data = (int *)v;
 
     if (pogo_data && v) {
-        kb_info("%s %d ,event: %lu, blank:%d\n", __func__, __LINE__, value, *data);
+        //kb_info("%s %d ,event: %lu, blank:%d\n", __func__, __LINE__, value, *data);
         if (value == MTK_DISP_EVENT_BLANK) {
             if (*data == MTK_DISP_BLANK_UNBLANK) {
                 kb_info("%s %d pogo_keyboard goto wakeup\n", __func__, __LINE__);
@@ -2481,7 +2593,7 @@ struct pogo_keyboard_operations *get_pogo_keyboard_operations(void)
 static void pogo_keyboard_register_callback(void)
 {
     struct pogo_keyboard_operations *client = get_pogo_keyboard_operations();
-    kb_debug("%s %d start\n", __func__, __LINE__);
+    kb_debug("%s %d\n", __func__, __LINE__);
     if (client == NULL)
         return;
     if (client->init == NULL) {
@@ -2492,15 +2604,13 @@ static void pogo_keyboard_register_callback(void)
         client->suspend = pogo_keyboard_plat_suspend;
         client->remove = pogo_keyboard_plat_remove;
         client->check = pogo_keyboard_is_support;
-        kb_info("%s %d end\n", __func__, __LINE__);
     }
-    kb_debug("%s %d end\n", __func__, __LINE__);
 }
 
 static void pogo_keyboard_unregister_callback(void)
 {
     struct pogo_keyboard_operations *client = get_pogo_keyboard_operations();
-    kb_debug("%s %d start\n", __func__, __LINE__);
+    kb_debug("%s %d\n", __func__, __LINE__);
     if (client == NULL)
         return;
     if (client->init) {
@@ -2511,9 +2621,7 @@ static void pogo_keyboard_unregister_callback(void)
         client->suspend = NULL;
         client->remove = NULL;
         client->check = NULL;
-        kb_info("%s %d end\n", __func__, __LINE__);
     }
-    kb_debug("%s %d end\n", __func__, __LINE__);
 }
 
 // timer for first keyboard attachment detection after system init. run only once.
@@ -2538,7 +2646,7 @@ static enum hrtimer_restart keyboard_core_plug_hrtimer(struct hrtimer *timer)
             pogo_keyboard_event_send(KEYBOARD_POWER_ON_EVENT);
             disable_irq_nosync(pogo_keyboard_client->uart_wake_gpio_irq);
             if (pogo_keyboard_client->pogopin_ota_dfu) {
-                max_disconnect_count = 160;//8s
+                max_disconnect_count = 400;//20s
             }
         }
 
@@ -2722,7 +2830,7 @@ static ssize_t proc_touchpad_state_read(struct file *file, char __user *user_buf
 
     kb_debug("%s, %d\n", __func__, __LINE__);
     if (pogo_keyboard_client) {
-        snprintf(buf, sizeof(buf), "%u", pogo_keyboard_client->touchpad_disable_state);
+        snprintf(buf, sizeof(buf), "%u\n", pogo_keyboard_client->touchpad_disable_state);
         ret = simple_read_from_buffer(user_buf, count, ppos, buf, strlen(buf));
     }
 
@@ -2784,7 +2892,7 @@ static ssize_t proc_touchpad_disable_read(struct file *file, char __user *user_b
 
     kb_debug("%s, %d\n", __func__, __LINE__);
     if (pogo_keyboard_client) {
-        snprintf(buf, sizeof(buf), "%u", pogo_keyboard_client->touchpad_disable_state);
+        snprintf(buf, sizeof(buf), "%u\n", pogo_keyboard_client->touchpad_disable_state);
         ret = simple_read_from_buffer(user_buf, count, ppos, buf, strlen(buf));
     }
 
@@ -2825,6 +2933,57 @@ static const struct proc_ops proc_touchpad_disable_ops = {
     .proc_lseek = default_llseek,
 };
 
+static ssize_t proc_touchpad_gesture_read(struct file *file, char __user *user_buf,
+    size_t count, loff_t *ppos)
+{
+    int ret = 0;
+    char buf[8] = {0};
+
+    kb_debug("%s, %d\n", __func__, __LINE__);
+    if (pogo_keyboard_client) {
+        snprintf(buf, sizeof(buf), "%u", pogo_keyboard_client->touchpad_gesture_state);
+        ret = simple_read_from_buffer(user_buf, count, ppos, buf, strlen(buf));
+    }
+
+    return ret;
+}
+
+static ssize_t proc_touchpad_gesture_write(struct file *file, const char __user *buf, size_t count, loff_t *lo)
+{
+    char write_data[2] = { 0 };
+
+    if (count > 2) {
+        kb_err("%s %d count: %zd > 2\n", __func__, __LINE__, count);
+        return count;
+    }
+
+    if (copy_from_user(&write_data, buf, count)) {
+        kb_err("%s %d read proc input error.\n", __func__, __LINE__);
+        return count;
+    }
+
+    if(!pogo_keyboard_client)
+        return count;
+
+    if(write_data[0] == '0'){
+        pogo_keyboard_set_touch_gesture(0);
+        pogo_keyboard_client->touchpad_gesture_state = 0;
+        kb_debug("%s, %d disable touch gesture\n", __func__, __LINE__);
+    } else {
+        pogo_keyboard_set_touch_gesture(1);
+        pogo_keyboard_client->touchpad_gesture_state = 1;
+        kb_debug("%s, %d enable touch gesture\n", __func__, __LINE__);
+    }
+
+    return count;
+}
+
+static const struct proc_ops proc_touchpad_gesture_ops = {
+    .proc_read = proc_touchpad_gesture_read,
+    .proc_write = proc_touchpad_gesture_write,
+    .proc_lseek = default_llseek,
+};
+
 static ssize_t proc_keypad_state_read(struct file *file, char __user *user_buf,
     size_t count, loff_t *ppos)
 {
@@ -2840,9 +2999,36 @@ static ssize_t proc_keypad_state_read(struct file *file, char __user *user_buf,
     return ret;
 }
 
+static ssize_t proc_keypad_state_write(struct file *file, const char __user *buf, size_t count, loff_t *lo)
+{
+    char write_data[2] = { 0 };
+
+    if (count > 2) {
+        kb_err("%s %d count: %zd > 2\n", __func__, __LINE__, count);
+        return count;
+    }
+
+    if (copy_from_user(&write_data, buf, count)) {
+        kb_err("%s %d read proc input error.\n", __func__, __LINE__);
+        return count;
+    }
+
+    if(!pogo_keyboard_client)
+        return count;
+
+    if(write_data[0] == '1'){
+        pogo_keyboard_connect_send_uevent();
+        kb_debug("%s, %d send connect uevent.\n", __func__, __LINE__);
+    } else {
+        kb_debug("%s, %d input error.\n", __func__, __LINE__);
+    }
+
+    return count;
+}
+
 static const struct proc_ops proc_keypad_state_ops = {
     .proc_read = proc_keypad_state_read,
-    .proc_open = simple_open,
+    .proc_write = proc_keypad_state_write,
     .proc_lseek = default_llseek,
 };
 
@@ -2904,22 +3090,26 @@ static ssize_t proc_kpdmcu_fw_check_read(struct file *file, char __user *buf, si
     int index = 0;
 
     if (pogo_keyboard_client) {
-        need_update_fw = pogo_keyboard_client->is_kpdmcu_need_fw_update;
+        if (pogo_keyboard_client->pogopin_fw_support) {
+            need_update_fw = pogo_keyboard_client->is_kpdmcu_need_fw_update;
 
-        if(need_update_fw)
-            fw_count += pogo_keyboard_client->kpdmcu_fw_cnt;
+            if(need_update_fw)
+                fw_count += pogo_keyboard_client->kpdmcu_fw_cnt;
 
-        if ((pogo_keyboard_client->pogopin_ota_dfu) &&
-            (pogo_keyboard_client->kpdmcu_update_end) &&
-            (pogo_keyboard_client->kpd_fw_status == FW_UPDATE_SUC)) {
-            pogo_keyboard_client->kpd_fw_status = FW_UPDATE_READY;
-            pogo_keyboard_client->fw_update_progress = 0;
+            if ((pogo_keyboard_client->pogopin_ota_dfu) &&
+                (pogo_keyboard_client->kpdmcu_update_end) &&
+                (pogo_keyboard_client->kpd_fw_status == FW_UPDATE_SUC)) {
+                pogo_keyboard_client->kpd_fw_status = FW_UPDATE_READY;
+                pogo_keyboard_client->fw_update_progress = 0;
+            }
+            index = snprintf(page, PROC_PAGE_LEN - 1, "%s:%04x:%d:%d:%d\n",
+                    pogo_keyboard_client->report_kbver,
+                    pogo_keyboard_client->kpdmcu_fw_data_ver, fw_count,
+                    need_update_fw, pogo_keyboard_client->fw_update_progress / FW_PERCENTAGE_100);
+        } else {
+            index = snprintf(page, PROC_PAGE_LEN - 1, "%s\n",
+                    pogo_keyboard_client->report_kbver);
         }
-        index = snprintf(page, PROC_PAGE_LEN - 1, "%s:%04x:%d:%d:%d\n",
-                pogo_keyboard_client->report_kbver,
-                pogo_keyboard_client->kpdmcu_fw_data_ver, fw_count,
-                need_update_fw, pogo_keyboard_client->fw_update_progress / FW_PERCENTAGE_100);
-
         ret = simple_read_from_buffer(buf, count, ppos, page, index);
     }
 
@@ -2929,20 +3119,20 @@ static ssize_t proc_kpdmcu_fw_check_read(struct file *file, char __user *buf, si
 static ssize_t proc_kpdmcu_fw_check_write(struct file *file, const char __user *buf, size_t count, loff_t *lo)
 {
     char write_data[2] = { 0 };
+    if (pogo_keyboard_client->pogopin_fw_support) {
+        if (count > 2) {
+            kb_err("%s %d count: %zd > 2\n", __func__, __LINE__, count);
+            return count;
+        }
 
-    if (count > 2) {
-        kb_err("%s %d count: %zd > 2\n", __func__, __LINE__, count);
-        return count;
+        if (copy_from_user(&write_data, buf, count)) {
+            kb_err("%s %d read proc input error!!!\n", __func__, __LINE__);
+            return count;
+        }
+
+        if(write_data[0] == '1' && pogo_keyboard_client != NULL)
+            schedule_delayed_work(&pogo_keyboard_client->kpdmcu_fw_data_version_work, 0);
     }
-
-    if (copy_from_user(&write_data, buf, count)) {
-        kb_err("%s %d read proc input error!!!\n", __func__, __LINE__);
-        return count;
-    }
-
-    if(write_data[0] == '1' && pogo_keyboard_client != NULL)
-        schedule_delayed_work(&pogo_keyboard_client->kpdmcu_fw_data_version_work, 0);
-
     return count;
 }
 
@@ -3020,6 +3210,13 @@ static int pogo_keyboard_init_proc(void)
             kb_err("%s %d couldn't create proc entry\n", __func__, __LINE__);
             ret = -ENOMEM;
         }
+        if (!pogo_keyboard_client->touchpad_gesture_ignore) {
+            prEntry_tmp = proc_create("kbd_touch_gesture", 0664, prEntry_keyboard, &proc_touchpad_gesture_ops);
+            if (prEntry_tmp == NULL) {
+                kb_err("%s %d couldn't create proc entry\n", __func__, __LINE__);
+                ret = -ENOMEM;
+            }
+        }
     }
 
     if (pogo_keyboard_client->pogo_battery_support) {
@@ -3035,10 +3232,15 @@ static int pogo_keyboard_init_proc(void)
         }
     }
     /*for factory test detect*/
-    prEntry_tmp = proc_create("kbd_keypad_status", 0444, prEntry_keyboard, &proc_keypad_state_ops);
+    prEntry_tmp = proc_create("kbd_keypad_status", 0664, prEntry_keyboard, &proc_keypad_state_ops);
     if (prEntry_tmp == NULL) {
         kb_err("%s %d couldn't create proc entry\n", __func__, __LINE__);
         ret = -ENOMEM;
+    }
+
+    prEntry_tmp = proc_create_data("kpdmcu_fw_check", 0666, prEntry_keyboard, &proc_kpdmcu_fw_check_ops, pogo_keyboard_client);
+    if (prEntry_tmp == NULL) {
+        kb_err("%s %d create kpdmcu_fw_check proc entry failed.\n", __func__, __LINE__);
     }
 
     if (pogo_keyboard_client->pogopin_fw_support) {
@@ -3046,92 +3248,107 @@ static int pogo_keyboard_init_proc(void)
         if (prEntry_tmp == NULL) {
             kb_err("%s %d create kpdmcu_fw_update proc entry failed.\n", __func__, __LINE__);
         }
-
-        prEntry_tmp = proc_create_data("kpdmcu_fw_check", 0666, prEntry_keyboard, &proc_kpdmcu_fw_check_ops, pogo_keyboard_client);
-        if (prEntry_tmp == NULL) {
-            kb_err("%s %d create kpdmcu_fw_check proc entry failed.\n", __func__, __LINE__);
-        }
     }
 
     return ret;
 }
 
-static int pogo_keyboard_init_device_uevent(void)
+static inline char *get_name(const char *str1, const char *str2)
 {
-    int status = 0;
+    size_t len1 = strlen(str1);
+    size_t len2 = strlen(str2);
+    size_t total_len = len1 + len2 + 1;
+    char *result = NULL;
+
+    result = (char *)kzalloc(total_len * sizeof(char), GFP_KERNEL);
+    if (!result) {
+        kb_err("%s %d kzalloc err\n", __func__, __LINE__);
+        return NULL;
+    }
+
+    memcpy(result, str1, len1);
+    memcpy(result + len1, str2, len2 + 1);
+    return result;
+}
+
+static struct pogo_uevent *pogo_keyboard_init_device_uevent(const char *name)
+{
+    struct pogo_uevent *udev = NULL;
     dev_t devt;
+    int ret = 0;
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
-    pogo_keyboard_client->uevent_class = class_create("pogopin");
+    udev = kzalloc(sizeof(*udev), GFP_KERNEL);
+    if (!udev) {
+        kb_err("%s: Failed to allocate memory for uevent\n", __func__);
+        goto err_alloc;
+    }
+
+    udev->class_name = get_name("pogopin", name);
+    if (!udev->class_name) {
+        kb_err("%s: Failed to get class name\n", __func__);
+        goto err_class_name;
+    }
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+    udev->uevent_class = class_create(udev->class_name);
 #else
-    pogo_keyboard_client->uevent_class = class_create(THIS_MODULE, "pogopin");
+    udev->uevent_class = class_create(THIS_MODULE, udev->class_name);
 #endif
-    if (pogo_keyboard_client->uevent_class == NULL) {
-        return EINVAL;
+    if (IS_ERR(udev->uevent_class)) {
+        kb_err("%s: Failed to create class (err=%ld)\n", __func__, PTR_ERR(udev->uevent_class));
+        goto err_class_create;
     }
 
-    status = alloc_chrdev_region(&devt, 0, 1, "keyboard");
-    if (status < 0) {
-        class_destroy(pogo_keyboard_client->uevent_class);
-        return status;
+    udev->cdev_name = get_name("keyboard", name);
+    if (!udev->cdev_name) {
+        kb_err("%s: Failed to get cdev name\n", __func__);
+        goto err_cdev_name;
     }
 
-    pogo_keyboard_client->uevent_dev = device_create(pogo_keyboard_client->uevent_class, NULL, devt, NULL, "%s", KEYBOARD_NAME);
-    if (pogo_keyboard_client->uevent_dev == NULL) {
-        unregister_chrdev_region(devt, 1);
-        class_destroy(pogo_keyboard_client->uevent_class);
-        return EINVAL;
+    ret = alloc_chrdev_region(&devt, 0, 1, udev->cdev_name);
+    if (ret < 0) {
+        kb_err("%s: Failed to allocate chrdev region (err=%d)\n", __func__, ret);
+        goto err_chrdev_alloc;
     }
 
-    pogo_keyboard_client->uevent_dev->devt = devt;
+    udev->dev_name = get_name(KEYBOARD_NAME, name);
+    if (!udev->dev_name) {
+        kb_err("%s: Failed to get device name\n", __func__);
+        goto err_dev_name;
+    }
 
-    return 0;
+    udev->uevent_dev = device_create(udev->uevent_class, NULL, devt, NULL, "%s", udev->dev_name);
+    if (IS_ERR(udev->uevent_dev)) {
+        kb_err("%s: Failed to create device (err=%ld)\n", __func__, PTR_ERR(udev->uevent_dev));
+        goto err_device_create;
+    }
+
+    udev->uevent_dev->devt = devt;
+    return udev;
+
+err_device_create:
+    kfree(udev->dev_name);
+err_dev_name:
+    unregister_chrdev_region(devt, 1);
+err_chrdev_alloc:
+    kfree(udev->cdev_name);
+err_cdev_name:
+    class_destroy(udev->uevent_class);
+err_class_create:
+    kfree(udev->class_name);
+err_class_name:
+    kfree(udev);
+err_alloc:
+    return NULL;
 }
 
-static void pogo_keyboard_deinit_device_uevent(void)
+static void pogo_keyboard_deinit_device_uevent(struct pogo_uevent *udev)
 {
-    device_destroy(pogo_keyboard_client->uevent_class, pogo_keyboard_client->uevent_dev->devt);
-    unregister_chrdev_region(pogo_keyboard_client->uevent_dev->devt, 1);
-    class_destroy(pogo_keyboard_client->uevent_class);
-}
-
-static int pogo_keyboard_init_device_uevent_nfc(void)
-{
-    int status = 0;
-    dev_t devt;
-
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
-    pogo_keyboard_client->uevent_nfc_class = class_create("pogopin_nfc");
-#else
-    pogo_keyboard_client->uevent_nfc_class = class_create(THIS_MODULE, "pogopin_nfc");
-#endif
-    if (pogo_keyboard_client->uevent_nfc_class == NULL) {
-        return EINVAL;
+    if (udev && udev->uevent_class && udev->uevent_dev && udev->uevent_dev->devt) {
+        device_destroy(udev->uevent_class, udev->uevent_dev->devt);
+        unregister_chrdev_region(udev->uevent_dev->devt, 1);
+        class_destroy(udev->uevent_class);
     }
-
-    status = alloc_chrdev_region(&devt, 0, 1, "keyboard_nfc");
-    if (status < 0) {
-        class_destroy(pogo_keyboard_client->uevent_nfc_class);
-        return status;
-    }
-
-    pogo_keyboard_client->uevent_nfc_dev = device_create(pogo_keyboard_client->uevent_nfc_class, NULL, devt, NULL, "%s", KEYBOARD_NFC_NAME);
-    if (pogo_keyboard_client->uevent_nfc_dev == NULL) {
-        unregister_chrdev_region(devt, 1);
-        class_destroy(pogo_keyboard_client->uevent_nfc_class);
-        return EINVAL;
-    }
-
-    pogo_keyboard_client->uevent_nfc_dev->devt = devt;
-
-    return 0;
-}
-
-static void pogo_keyboard_deinit_device_uevent_nfc(void)
-{
-    device_destroy(pogo_keyboard_client->uevent_nfc_class, pogo_keyboard_client->uevent_nfc_dev->devt);
-    unregister_chrdev_region(pogo_keyboard_client->uevent_nfc_dev->devt, 1);
-    class_destroy(pogo_keyboard_client->uevent_nfc_class);
 }
 
 int pogo_keyboard_plat_probe(struct platform_device *device)
@@ -3184,14 +3401,16 @@ int pogo_keyboard_plat_probe(struct platform_device *device)
     }
 #endif//CONFIG_KB_DEBUG_FS
 
-    ret = pogo_keyboard_init_device_uevent();
-    if (ret != 0) {
+    pogo_keyboard_client->pogo = pogo_keyboard_init_device_uevent("");
+
+    if (pogo_keyboard_client->pogo == NULL) {
         kb_err("%s %d pogo_keyboard_init_device_uevent err\n", __func__, __LINE__);
         goto err_init_uevent;
     }
 
-    ret = pogo_keyboard_init_device_uevent_nfc();
-    if (ret != 0) {
+    pogo_keyboard_client->nfc = pogo_keyboard_init_device_uevent("_nfc");
+
+    if (pogo_keyboard_client->nfc == NULL) {
         kb_err("%s %d pogo_keyboard_init_device_uevent_nfc err\n", __func__, __LINE__);
         goto err_init_uevent_nfc;
     }
@@ -3227,9 +3446,9 @@ int pogo_keyboard_plat_probe(struct platform_device *device)
     return 0;
 
 err_init_proc:
-    pogo_keyboard_deinit_device_uevent_nfc();
+    pogo_keyboard_deinit_device_uevent(pogo_keyboard_client->nfc);
 err_init_uevent_nfc:
-    pogo_keyboard_deinit_device_uevent();
+    pogo_keyboard_deinit_device_uevent(pogo_keyboard_client->pogo);
 err_init_uevent:
 #ifdef CONFIG_KB_DEBUG_FS
     sysfs_remove_group(&device->dev.kobj, &pogo_keyboard_attribute_group);
@@ -3246,6 +3465,10 @@ err_kfifo_alloc:
 static int pogo_keyboard_plat_remove(struct platform_device *device)
 {
     pogo_keyboard_unregister_callback();
+    if (!pogo_keyboard_client) {
+        kb_debug("%s %d pogo_keyboard_client is NULL\n", __func__, __LINE__);
+        return 0;
+    }
     if (pogo_keyboard_client->input_wakeup) {
         input_unregister_device(pogo_keyboard_client->input_wakeup);
         input_free_device(pogo_keyboard_client->input_wakeup);
@@ -3270,12 +3493,10 @@ static int pogo_keyboard_plat_remove(struct platform_device *device)
 #endif
 
     pogo_keyboard_lcd_event_unregister();
-    pogo_keyboard_deinit_device_uevent_nfc();
-    pogo_keyboard_deinit_device_uevent();
+    pogo_keyboard_deinit_device_uevent(pogo_keyboard_client->nfc);
+    pogo_keyboard_deinit_device_uevent(pogo_keyboard_client->pogo);
+    kfree(pogo_keyboard_client);
 
-    if (pogo_keyboard_client) {
-        kfree(pogo_keyboard_client);
-    }
     kb_debug("%s %d \n", __func__, __LINE__);
     return 0;
 }

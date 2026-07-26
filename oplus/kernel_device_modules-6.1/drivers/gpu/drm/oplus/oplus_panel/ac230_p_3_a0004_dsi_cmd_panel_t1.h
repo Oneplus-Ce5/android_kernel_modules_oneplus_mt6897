@@ -224,7 +224,7 @@ struct LCM_setting_table aod_low_mode[] = {
 
 struct LCM_setting_table hbm_on_cmd[] = {
 	{REGFLAG_CMD, 4, {0xFF,0x08,0x38,0x00}},
-	{REGFLAG_CMD, 3, {0x51,0x0F,0xCF}},
+	{REGFLAG_CMD, 3, {0x51,0x0F,0x64}},
 };
 
 struct LCM_setting_table hbm_off_cmd[] = {

@@ -1776,9 +1776,14 @@ u_int8_t aisFsmStateInit_RetryJOIN(struct ADAPTER *prAdapter,
 
 		for (i = 0; i < MLD_LINK_MAX; i++) {
 			prStaRec = aisGetLinkStaRec(prAisFsmInfo, i);
-			if (prStaRec)
+			if (prStaRec) {
 				prStaRec->ucAuthAlgNum =
 				    (uint8_t) AUTH_ALGORITHM_NUM_SAE;
+
+				if (prStaRec->ucStaState != STA_STATE_1)
+					cnmStaRecChangeState(prAdapter,
+						prStaRec, STA_STATE_1);
+			}
 		}
 	} else if (prAisFsmInfo->ucAvailableAuthTypes &
 		   (uint8_t) AUTH_TYPE_OPEN_SYSTEM) {
@@ -1791,9 +1796,14 @@ u_int8_t aisFsmStateInit_RetryJOIN(struct ADAPTER *prAdapter,
 
 		for (i = 0; i < MLD_LINK_MAX; i++) {
 			prStaRec = aisGetLinkStaRec(prAisFsmInfo, i);
-			if (prStaRec)
+			if (prStaRec) {
 				prStaRec->ucAuthAlgNum =
 				    (uint8_t) AUTH_ALGORITHM_NUM_OPEN_SYSTEM;
+
+				if (prStaRec->ucStaState != STA_STATE_1)
+					cnmStaRecChangeState(prAdapter,
+						prStaRec, STA_STATE_1);
+			}
 		}
 	} else {
 		DBGLOG(AIS, ERROR,
@@ -2211,7 +2221,8 @@ uint8_t aisNeedTargetScan(struct ADAPTER *prAdapter, uint8_t ucBssIndex)
 
 void aisFillBssInfoFromBssDesc(struct ADAPTER *prAdapter,
 	struct AIS_FSM_INFO *prAisFsmInfo,
-	struct BSS_DESC_SET *prBssDescSet)
+	struct BSS_DESC_SET *prBssDescSet,
+	uint8_t ucBssIndex)
 {
 	uint8_t i;
 	struct BSS_INFO *prMainBss;
@@ -2222,6 +2233,12 @@ void aisFillBssInfoFromBssDesc(struct ADAPTER *prAdapter,
 #if CFG_SUPPORT_DBDC
 	struct DBDC_DECISION_INFO rDbdcDecisionInfo = {0};
 #endif
+	#if (CFG_SUPPORT_ROAMING == 1)
+	    roamingRecordCandiStatus(prAdapter,
+		 ucBssIndex,
+		 prBssDescSet->aprBssDesc[0]);
+#endif /* CFG_SUPPORT_ROAMING == 1 */
+
 
 	prConnSettings = &prAisFsmInfo->rConnSettings;
 	prWpaInfo = &prAisFsmInfo->rWpaInfo;
@@ -2598,7 +2615,7 @@ enum ENUM_AIS_STATE aisSearchHandleBssDesc(struct ADAPTER *prAdapter,
 			 */
 
 			aisFillBssInfoFromBssDesc(prAdapter,
-				prAisFsmInfo, prBssDescSet);
+				prAisFsmInfo, prBssDescSet,ucBssIndex);
 
 			/* If target connected AP does not have
 			 * MultiLink or already scan 2 links, directly
@@ -3866,6 +3883,15 @@ void aisFsmRunEventAbort(struct ADAPTER *prAdapter,
 	ucBssIndex = prAisAbortMsg->ucBssIndex;
 
 	prAisFsmInfo = aisGetAisFsmInfo(prAdapter, ucBssIndex);
+	#if (CFG_SUPPORT_ROAMING == 1)
+	    /* Triggered by SAA/uppder layer */
+	    if (fgDelayIndication ||
+		((ucReasonOfDisconnect == DISCONNECT_REASON_CODE_ROAMING ||
+		    ucReasonOfDisconnect == DISCONNECT_REASON_CODE_TEST_MODE) &&
+		    prAisFsmInfo->eCurrentState != AIS_STATE_DISCONNECTING))
+		roamingRecordCurrentStatus(prAdapter, ucBssIndex);
+	#endif /* CFG_SUPPORT_ROAMING == 1 */
+
 	ucBssIndex = aisGetMainLinkBssIndex(prAdapter, prAisFsmInfo);
 	prConnSettings = aisGetConnSettings(prAdapter, ucBssIndex);
 	prBssInfo = aisGetAisBssInfo(prAdapter, ucBssIndex);
@@ -4538,7 +4564,6 @@ uint8_t aisHandleJoinFailure(struct ADAPTER *prAdapter,
 		if (prAisBssInfo->prStaRecOfAP)
 			prAisBssInfo->prStaRecOfAP->fgIsTxAllowed = TRUE;
 #if CFG_SUPPORT_ROAMING
-		roamingFsmNotifyEvent(prAdapter, ucBssIndex, TRUE, prBssDesc);
 		prAisFsmInfo->ucIsStaRoaming = FALSE;
 #endif
 	} else if (prAisFsmInfo->rJoinReqTime != 0 &&
@@ -4782,13 +4807,12 @@ enum ENUM_AIS_STATE aisFsmJoinCompleteAction(struct ADAPTER *prAdapter,
 			if (prAisBssInfo->eConnectionState ==
 			    MEDIA_STATE_CONNECTED) {
 #if CFG_SUPPORT_ROAMING
-				roamingFsmNotifyEvent(prAdapter,
-					ucBssIndex, FALSE,
-					aisGetMainLinkBssDesc(prAisFsmInfo));
 
 #ifdef CFG_SUPPORT_TWT_EXT
 				twtPlannerReset(prAdapter, prAisBssInfo);
 #endif
+				kalRoamingReport(
+				    prAdapter, ucBssIndex, TRUE);
 
 				/* 2. Deactivate previous BSS */
 				aisFsmRoamingDisconnectPrevAllAP(prAdapter,
@@ -4823,10 +4847,8 @@ enum ENUM_AIS_STATE aisFsmJoinCompleteAction(struct ADAPTER *prAdapter,
 #if CFG_SUPPORT_ROAMING
 				if (aisFsmIsInProcessPostpone(prAdapter,
 					ucBssIndex)) {
-					roamingFsmNotifyEvent(
-					   prAdapter, ucBssIndex, FALSE,
-					   aisGetMainLinkBssDesc(prAisFsmInfo));
-
+					kalRoamingReport(
+					    prAdapter, ucBssIndex, TRUE);
 					/* Enable rssi monitor */
 					if (prAisFsmInfo->rRSSIMonitor.enable)
 						aisFsmEnableRssiMonitor(
@@ -4913,6 +4935,11 @@ enum ENUM_AIS_STATE aisFsmJoinCompleteAction(struct ADAPTER *prAdapter,
 			 */
 			if (aisFsmStateInit_RetryJOIN(prAdapter, prStaRec,
 				ucBssIndex) == FALSE) {
+			    #if (CFG_SUPPORT_ROAMING == 1)
+				roamingUpdateSaaFailReason(prAdapter,
+				    ucBssIndex,
+				    prJoinCompMsg->ucAuthAssocState);
+	    		    #endif /* CFG_SUPPORT_ROAMING == 1 */
 				eNextState = aisHandleJoinFailure(
 					prAdapter, prStaRec,
 					prAssocRspSwRfb, ucBssIndex);
@@ -5584,6 +5611,9 @@ void aisPostponedEventOfDisconnTimeout(struct ADAPTER *prAdapter,
 		       "DelayTimeOfDisconnect, don't report disconnect\n");
 		return;
 	}
+	#if (CFG_SUPPORT_ROAMING == 1)
+	    kalRoamingReport(prAdapter, ucBssIndex, FALSE);
+	#endif /* CFG_SUPPORT_ROAMING == 1 */
 
 	/* 4 <2> Remove all connection request */
 	while (fgFound)
@@ -6572,6 +6602,11 @@ void aisFsmRunEventJoinTimeout(struct ADAPTER *prAdapter,
 
 		prStaRec = aisGetTargetStaRec(prAdapter, ucBssIndex);
 		prStaRec->u2StatusCode = STATUS_CODE_AUTH_TIMEOUT;
+		#if (CFG_SUPPORT_ROAMING == 1)
+		    roamingUpdateSaaFailReason(prAdapter,
+		       ucBssIndex,
+		       prStaRec->eAuthAssocState);
+		#endif /* CFG_SUPPORT_ROAMING == 1 */
 		eNextState = aisHandleJoinFailure(prAdapter,
 				prStaRec,
 				NULL, ucBssIndex);
@@ -6982,6 +7017,11 @@ void aisBssBeaconTimeout_impl(struct ADAPTER *prAdapter,
 	struct AIS_FSM_INFO *prAisFsmInfo;
 	struct AIS_BTO_INFO *prAisBtoInfo;
 	uint8_t roam, join;
+	
+	#if (CFG_SUPPORT_ROAMING == 1)
+	    /* Triggered by BTO */
+	    roamingRecordCurrentStatus(prAdapter, ucBssIndex);
+	#endif /* CFG_SUPPORT_ROAMING == 1 */
 
 	prAisFsmInfo = aisGetAisFsmInfo(prAdapter, ucBssIndex);
 	ucBssIndex = aisGetMainLinkBssIndex(prAdapter, prAisFsmInfo);
@@ -7280,11 +7320,13 @@ void aisFsmRunEventRoamingDiscovery(struct ADAPTER *prAdapter,
 	struct CONNECTION_SETTINGS *prConnSettings;
 	enum ENUM_AIS_REQUEST_TYPE eAisRequest;
 	struct ROAMING_INFO *prRoamingFsmInfo;
+	struct ROAMING_REPORT_INFO *prReportInfo;
 	struct APS_INFO *prApsInfo;
 
 	prAisFsmInfo = aisGetAisFsmInfo(prAdapter, ucBssIndex);
 	prConnSettings = aisGetConnSettings(prAdapter, ucBssIndex);
 	prRoamingFsmInfo = aisGetRoamingInfo(prAdapter, ucBssIndex);
+	prReportInfo = &prRoamingFsmInfo->rReportInfo;
 	prApsInfo = aisGetApsInfo(prAdapter, ucBssIndex);
 
 	/* TODO: Stop roaming event in FW */
@@ -7298,6 +7340,8 @@ void aisFsmRunEventRoamingDiscovery(struct ADAPTER *prAdapter,
 		prWfdCfgSettings = &(prAdapter->rWifiVar.rWfdConfigureSettings);
 		if ((prWfdCfgSettings->ucWfdEnable != 0)) {
 			DBGLOG(AIS, INFO, "WFD is running. Stop roaming.\n");
+			prReportInfo->eFailReason =
+			    ROAMING_FAIL_REASON_WFD_ONGOING;
 			roamingFsmRunEventNewCandidate(prAdapter,
 				NULL, ucBssIndex);
 			roamingFsmRunEventFail(prAdapter,
@@ -7396,8 +7440,8 @@ void aisFsmRunEventRoamingRoam(struct ADAPTER *prAdapter, uint8_t ucBssIndex)
 		return;
 	}
 
-	aisFillBssInfoFromBssDesc(prAdapter, ais, set);
-
+	aisFillBssInfoFromBssDesc(prAdapter, ais, set, ucBssIndex);
+	
 	ais->ucConnTrialCount++;
 	ais->fgTargetChnlScanIssued = FALSE;
 	ais->ucIsStaRoaming = TRUE;
@@ -9895,6 +9939,13 @@ struct ROAMING_INFO *aisGetRoamingInfo(
 	uint8_t ucBssIndex)
 {
 	return &aisGetAisFsmInfo(prAdapter, ucBssIndex)->rRoamingInfo;
+}
+
+struct ROAMING_REPORT_INFO *aisGetRoamingReport(
+   struct ADAPTER *prAdapter,
+   uint8_t ucBssIndex)
+{
+   return &aisGetRoamingInfo(prAdapter, ucBssIndex)->rReportInfo;
 }
 #endif
 

@@ -219,6 +219,14 @@ unsigned int get_PCB_Version(void)
 }
 EXPORT_SYMBOL(get_PCB_Version);
 
+unsigned int get_RF_ID(void)
+{
+    init_project_version();
+
+    return g_project? g_project->nDataSCDT.RF:-EINVAL;
+}
+EXPORT_SYMBOL(get_RF_ID);
+
 unsigned int get_Oplus_Boot_Mode(void)
 {
     init_project_version();

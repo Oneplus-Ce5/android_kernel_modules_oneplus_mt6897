@@ -412,27 +412,53 @@ static void lcm_panel_init(struct lcm *ctx)
 	mode_id = get_mode_enum(m);
 	LCM_INFO("mode id=%d\n", mode_id);
 
-	switch (mode_id) {
-	case FHD_SDC60:
-		LCM_INFO("fhd_dsi_on_cmd_sdc60\n");
-		push_table(ctx, dsi_on_cmd_sdc60, sizeof(dsi_on_cmd_sdc60) / sizeof(struct LCM_setting_table));
-		break;
-	case FHD_SDC90:
-		LCM_INFO("fhd_dsi_on_cmd_sdc90\n");
-		push_table(ctx, dsi_on_cmd_sdc90, sizeof(dsi_on_cmd_sdc90) / sizeof(struct LCM_setting_table));
-		break;
-	case FHD_SDC120:
-		LCM_INFO("fhd_dsi_on_cmd_sdc120\n");
-		push_table(ctx, dsi_on_cmd_sdc120, sizeof(dsi_on_cmd_sdc120) / sizeof(struct LCM_setting_table));
-		break;
-	case FHD_OPLUS120:
-		LCM_INFO("fhd_dsi_on_cmd_oplus120\n");
-		push_table(ctx, dsi_on_cmd_oa120, sizeof(dsi_on_cmd_oa120) / sizeof(struct LCM_setting_table));
-		break;
-	default:
-		LCM_INFO(" default mode_id\n");
-		push_table(ctx, dsi_on_cmd_sdc120, sizeof(dsi_on_cmd_sdc120) / sizeof(struct LCM_setting_table));
-		break;
+	if (oplus_panel_pwm_onepulse_is_enabled()) {
+		LCM_INFO("Send pwm_switch_3to1 when panel-init\n");
+		switch (mode_id) {
+		case FHD_SDC60:
+			LCM_INFO("fhd_dsi_on_cmd_sdc60\n");
+			push_table(ctx, dsi_on_cmd_sdc60_1pulse, sizeof(dsi_on_cmd_sdc60_1pulse) / sizeof(struct LCM_setting_table));
+			break;
+		case FHD_SDC90:
+			LCM_INFO("fhd_dsi_on_cmd_sdc90\n");
+			push_table(ctx, dsi_on_cmd_sdc90_1pulse, sizeof(dsi_on_cmd_sdc90_1pulse) / sizeof(struct LCM_setting_table));
+			break;
+		case FHD_SDC120:
+			LCM_INFO("fhd_dsi_on_cmd_sdc120\n");
+			push_table(ctx, dsi_on_cmd_sdc120_1pulse, sizeof(dsi_on_cmd_sdc120_1pulse) / sizeof(struct LCM_setting_table));
+			break;
+		case FHD_OPLUS120:
+			LCM_INFO("fhd_dsi_on_cmd_oplus120\n");
+			push_table(ctx, dsi_on_cmd_oa120_1pulse, sizeof(dsi_on_cmd_oa120_1pulse) / sizeof(struct LCM_setting_table));
+			break;
+		default:
+			LCM_INFO(" default mode_id\n");
+			push_table(ctx, dsi_on_cmd_sdc120_1pulse, sizeof(dsi_on_cmd_sdc120_1pulse) / sizeof(struct LCM_setting_table));
+			break;
+		}
+	}  else  {
+		switch (mode_id) {
+		case FHD_SDC60:
+			LCM_INFO("fhd_dsi_on_cmd_sdc60\n");
+			push_table(ctx, dsi_on_cmd_sdc60, sizeof(dsi_on_cmd_sdc60) / sizeof(struct LCM_setting_table));
+			break;
+		case FHD_SDC90:
+			LCM_INFO("fhd_dsi_on_cmd_sdc90\n");
+			push_table(ctx, dsi_on_cmd_sdc90, sizeof(dsi_on_cmd_sdc90) / sizeof(struct LCM_setting_table));
+			break;
+		case FHD_SDC120:
+			LCM_INFO("fhd_dsi_on_cmd_sdc120\n");
+			push_table(ctx, dsi_on_cmd_sdc120, sizeof(dsi_on_cmd_sdc120) / sizeof(struct LCM_setting_table));
+			break;
+		case FHD_OPLUS120:
+			LCM_INFO("fhd_dsi_on_cmd_oplus120\n");
+			push_table(ctx, dsi_on_cmd_oa120, sizeof(dsi_on_cmd_oa120) / sizeof(struct LCM_setting_table));
+			break;
+		default:
+			LCM_INFO(" default mode_id\n");
+			push_table(ctx, dsi_on_cmd_sdc120, sizeof(dsi_on_cmd_sdc120) / sizeof(struct LCM_setting_table));
+			break;
+		}
 	}
 
 #ifdef OPLUS_FEATURE_DISPLAY_ADFR
@@ -1180,9 +1206,6 @@ static int lcm_setbacklight_cmdq(void *dsi, dcs_write_gce cb, void *handle, unsi
 		LCM_BACKLIGHT("backlight level:%u\n", level);
 	}
 
-	if (oplus_panel_pwm_onepulse_is_enabled()) {
-		oplus_display_panel_pwm_switch_prepare(level);
-	}
 
 
 	last_backlight = level;
@@ -1215,13 +1238,15 @@ void oplus_display_panel_pwm_switch_prepare(unsigned int level) {
 
 	if (!oplus_panel_pwm_onepulse_is_enabled() && (last_backlight > 10) && (level > 10)) {
 		if (condition1) {
-		pulse_flg = true;
+			pulse_flg = true;
 			pwm_params->pwm_pul_cmd_id = PWM_SWITCH_18TO3;
 			set_pwm_turbo_switch_state(PWM_SWITCH_DC_STATE);
+			LCM_INFO("Send pwm_switch_18to3\n");
 		} else if (condition2) {
 			pulse_flg = true;
 			pwm_params->pwm_pul_cmd_id = PWM_SWITCH_3TO18;
 			set_pwm_turbo_switch_state(PWM_SWITCH_HPWM_STATE);
+			LCM_INFO("Send pwm_switch_18to3\n");
 		}
 	} else if (oplus_panel_pwm_onepulse_is_enabled() && (last_backlight <= 1) && (level > 1)) {
 		LCM_INFO("Send pwm_switch_3to1 when power-on\n");
@@ -1247,12 +1272,18 @@ static int oplus_display_panel_set_pwm_pul(void *dsi, dcs_write_gce_pack cb, voi
 			if (panel_mode_id == FHD_SDC120 || panel_mode_id == FHD_OPLUS120) {
 				panel_send_pack_hs_cmd(dsi, dsi_pwm_switch_18to3pul_120hz, sizeof(dsi_pwm_switch_18to3pul_120hz) /
 					sizeof(struct LCM_setting_table), cb, handle);
+
+				pr_info("pwm_turbo dsi_pwm_switch 120HZ 18to3\n");
 			} else if (panel_mode_id == FHD_SDC90) {
 				panel_send_pack_hs_cmd(dsi, dsi_pwm_switch_18to3pul_90hz, sizeof(dsi_pwm_switch_18to3pul_90hz) /
 					sizeof(struct LCM_setting_table), cb, handle);
+
+				pr_info("pwm_turbo dsi_pwm_switch 90HZ 18to3\n");
 			} else if (panel_mode_id == FHD_SDC60) {
 				panel_send_pack_hs_cmd(dsi, dsi_pwm_switch_18to3pul_60hz, sizeof(dsi_pwm_switch_18to3pul_60hz) /
 					sizeof(struct LCM_setting_table), cb, handle);
+
+				pr_info("pwm_turbo dsi_pwm_switch 60HZ 18to3\n");
 			}
 		}
 		break;
@@ -1261,12 +1292,18 @@ static int oplus_display_panel_set_pwm_pul(void *dsi, dcs_write_gce_pack cb, voi
 			if (panel_mode_id == FHD_SDC120 || panel_mode_id == FHD_OPLUS120) {
 				panel_send_pack_hs_cmd(dsi, dsi_pwm_switch_3to18pul_120hz, sizeof(dsi_pwm_switch_3to18pul_120hz) /
 					sizeof(struct LCM_setting_table), cb, handle);
+
+				pr_info("pwm_turbo dsi_pwm_switch 120HZ 3to18\n");
 			} else if (panel_mode_id == FHD_SDC90) {
 				panel_send_pack_hs_cmd(dsi, dsi_pwm_switch_3to18pul_90hz, sizeof(dsi_pwm_switch_3to18pul_90hz) /
 					sizeof(struct LCM_setting_table), cb, handle);
+
+				pr_info("pwm_turbo dsi_pwm_switch 90HZ 3to18\n");
 			} else if (panel_mode_id == FHD_SDC60) {
 				panel_send_pack_hs_cmd(dsi, dsi_pwm_switch_3to18pul_60hz, sizeof(dsi_pwm_switch_3to18pul_60hz) /
 					sizeof(struct LCM_setting_table), cb, handle);
+
+				pr_info("pwm_turbo dsi_pwm_switch 60HZ 3to18\n");
 			}
 		}
 		break;
@@ -1301,18 +1338,24 @@ static int oplus_display_panel_set_pwm_pul(void *dsi, dcs_write_gce_pack cb, voi
 
 				panel_send_pack_hs_cmd(dsi, dsi_pwm_switch_dc_compensate_120hz,
 					sizeof(dsi_pwm_switch_dc_compensate_120hz) /sizeof(struct LCM_setting_table), cb, handle);
+
+				pr_info("pwm_turbo onepulse dsi_pwm_switch 120hz 3to1\n");
 			} else if (panel_mode_id == FHD_SDC90) {
 				panel_send_pack_hs_cmd(dsi, dsi_pwm_switch_3to1pul_90hz, sizeof(dsi_pwm_switch_3to1pul_90hz) /
 					sizeof(struct LCM_setting_table), cb, handle);
 
 				panel_send_pack_hs_cmd(dsi, dsi_pwm_switch_dc_compensate_90hz,
 					sizeof(dsi_pwm_switch_dc_compensate_90hz) /sizeof(struct LCM_setting_table), cb, handle);
+
+				pr_info("pwm_turbo onepulse dsi_pwm_switch 90hz 3to1\n");
 			} else if (panel_mode_id == FHD_SDC60) {
 				panel_send_pack_hs_cmd(dsi, dsi_pwm_switch_3to1pul_60hz, sizeof(dsi_pwm_switch_3to1pul_60hz) /
 					sizeof(struct LCM_setting_table), cb, handle);
 
 				panel_send_pack_hs_cmd(dsi, dsi_pwm_switch_dc_compensate_120hz,
 					sizeof(dsi_pwm_switch_dc_compensate_120hz) /sizeof(struct LCM_setting_table), cb, handle);
+
+				pr_info("pwm_turbo onepulse dsi_pwm_switch 60hz 3to1\n");
 			}
 		}
 		break;
@@ -1644,15 +1687,28 @@ static int panel_doze_disable(struct drm_panel *panel, void *dsi, dcs_write_gce 
 	} else {
 		vrefresh_rate = drm_mode_vrefresh(ctx->m);
 	}
-	if (vrefresh_rate == 60) {
-		aod_off_cmd = aod_off_cmd_60hz;
-		reg_count = sizeof(aod_off_cmd_60hz) / sizeof(struct LCM_setting_table);
-	} else if (vrefresh_rate == 120) {
-		aod_off_cmd = aod_off_cmd_120hz;
-		reg_count = sizeof(aod_off_cmd_120hz) / sizeof(struct LCM_setting_table);
+	if (oplus_panel_pwm_onepulse_is_enabled()) {
+		if (vrefresh_rate == 60) {
+			aod_off_cmd = aod_off_onepulse_cmd_60hz;
+			reg_count = sizeof(aod_off_onepulse_cmd_60hz) / sizeof(struct LCM_setting_table);
+		} else if (vrefresh_rate == 120) {
+			aod_off_cmd = aod_off_onepulse_cmd_120hz;
+			reg_count = sizeof(aod_off_onepulse_cmd_120hz) / sizeof(struct LCM_setting_table);
+		} else {
+			aod_off_cmd = aod_off_onepulse_cmd_90hz;
+			reg_count = sizeof(aod_off_onepulse_cmd_90hz) / sizeof(struct LCM_setting_table);
+		}
 	} else {
-		aod_off_cmd = aod_off_cmd_90hz;
-		reg_count = sizeof(aod_off_cmd_90hz) / sizeof(struct LCM_setting_table);
+		if (vrefresh_rate == 60) {
+			aod_off_cmd = aod_off_cmd_60hz;
+			reg_count = sizeof(aod_off_cmd_60hz) / sizeof(struct LCM_setting_table);
+		} else if (vrefresh_rate == 120) {
+			aod_off_cmd = aod_off_cmd_120hz;
+			reg_count = sizeof(aod_off_cmd_120hz) / sizeof(struct LCM_setting_table);
+		} else {
+			aod_off_cmd = aod_off_cmd_90hz;
+			reg_count = sizeof(aod_off_cmd_90hz) / sizeof(struct LCM_setting_table);
+		}
 	}
 	is_pcp = oplus_display_is_pcp(aod_off_cmd, reg_count);
 	oplus_pcp_handle(is_pcp, handle);
@@ -1682,6 +1738,9 @@ static int panel_doze_disable(struct drm_panel *panel, void *dsi, dcs_write_gce 
 		}
 	}
 
+	OFP_INFO("send aod off cmd, onepulse_is_enabled: %d, last_backlight: %d, oplus_display_brightness: %d.\n",
+		oplus_panel_pwm_onepulse_is_enabled(), last_backlight, oplus_display_brightness);
+
 	if (is_pcp) {
 		atomic_inc(&oplus_pcp_handle_lock);
 	}
@@ -1692,7 +1751,7 @@ static int panel_doze_disable(struct drm_panel *panel, void *dsi, dcs_write_gce 
 	if (temp_seed_mode)
 		panel_set_seed(dsi, cb, handle, temp_seed_mode);
 
-	OFP_INFO("send aod off cmd\n");
+
 
 	return 0;
 }
@@ -1849,11 +1908,11 @@ static int lcm_panel_poweron_sub(struct lcm *ctx)
 
 	/* enable vddi */
 	lcm_panel_vddi_ldo_enable(ctx->dev);
-	usleep_range(5000, 5100);
+	usleep_range(1000, 1100);
 
 	/* enable vddr */
 	gpiod_set_value(ctx->vddr_en_gpio, 1);
-	usleep_range(5000, 5100);
+	usleep_range(1000, 1100);
 
 	/* enable vci */
 	lcm_panel_vci_ldo_enable(ctx->dev);
@@ -1948,7 +2007,7 @@ struct drm_display_mode *get_mode_by_id(struct drm_connector *connector,
 	struct drm_display_mode *m;
 	unsigned int i = 0;
 
-	mode = MODE_MAPPING_RULE(mode);
+	/* mode = MODE_MAPPING_RULE(mode); */
 
 	list_for_each_entry(m, &connector->modes, head) {
 		if (i == mode)
@@ -2410,6 +2469,7 @@ static int lcm_get_modes(struct drm_panel *panel,
 {
 	struct drm_display_mode *mode[MODE_NUM * RES_NUM];
 	int i = 0;
+	struct lcm *ctx = panel_to_lcm(panel);
 
 	mode[0] = drm_mode_duplicate(connector->dev, &display_mode[0]);
 	if (!mode[0]) {
@@ -2437,6 +2497,11 @@ static int lcm_get_modes(struct drm_panel *panel,
 
 	connector->display_info.width_mm = PHYSICAL_WIDTH / 1000;
 	connector->display_info.height_mm = PHYSICAL_HEIGHT / 1000;
+
+  	if (!ctx->m) {
+  		ctx->m = get_mode_by_id(connector, 0);
+  		LCM_INFO("lvqiangjian  ctx->m init: mode_id %d\n",get_mode_enum(ctx->m));
+  	}
 
 	return 1;
 }

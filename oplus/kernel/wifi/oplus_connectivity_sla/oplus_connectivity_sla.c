@@ -107,7 +107,6 @@ enum {
 	OPLUS_SLA_ENABLED_EVENT                   = 18,
 	OPLUS_SLA_DISABLED_EVENT                  = 19,
 	OPLUS_SLA_GAME_NETWORK_CHANGED_EVENT      = 20,
-	OPLUS_SLA_CMD_SET_DOWNLOAD_LIST_APP       = 21,
 	__SLA_MSG_MAX,
 };
 
@@ -210,11 +209,9 @@ static int oplus_sla_def_net = 0;    /* WLAN0->0 WLAN1->1 CELL->2 */
 static int sla_work_mode = SLA_MODE_INIT;
 static int dns_network = WLAN0_INDEX;
 static int video_app_network = WLAN0_INDEX; /* init */
-static int wlan_download_link = WLAN0_INDEX;
 
 static struct oplus_white_app_info white_app_list;
 static struct oplus_dual_sta_info dual_wifi_app_list;
-static struct oplus_dual_sta_info download_app_list;
 static struct oplus_dual_sta_info video_app_list;
 static struct oplus_sla_game_info game_info[GAME_NUM];
 static int game_mark = 0; /* for proc debug */
@@ -401,21 +398,6 @@ static bool is_dual_sta_white_app(struct nf_conn *ct, struct sk_buff *skb,
 	return false;
 }
 
-static bool is_download_app(kuid_t app_uid)
-{
-	int i = 0;
-	kuid_t uid;
-
-	for (i = 0;i < download_app_list.count;i++) {
-		if (download_app_list.uid[i]) {
-			uid = make_kuid(&init_user_ns, download_app_list.uid[i]);
-			if (uid_eq(app_uid, uid)) {
-				return true;
-			}
-		}
-	}
-	return false;
-}
 
 static bool is_video_app(kuid_t app_uid)
 {
@@ -463,33 +445,6 @@ static int mark_video_app(struct sock *sk,
 	return ret;
 }
 
-static int mark_download_app(struct sock *sk,
-				kuid_t app_uid,
-				struct nf_conn *ct,
-				struct sk_buff *skb)
-{
-	int choose_mark = 0;
-	int ret = SLA_SKB_CONTINUE;
-	if (SLA_MODE_DUAL_WIFI == sla_work_mode &&
-			is_download_app(app_uid)) {
-		if (wlan_download_link == MAIN_WLAN) {
-			wlan_download_link = SECOND_WLAN;
-			choose_mark = MAIN_WLAN_MARK;
-		} else if (wlan_download_link == SECOND_WLAN) {
-			wlan_download_link = MAIN_WLAN;
-			choose_mark = SECOND_WLAN_MARK;
-		}
-	}
-
-	if (choose_mark) {
-		skb->mark = choose_mark;
-		ct->mark = skb->mark;
-		sk->sk_mark = skb->mark;
-		return SLA_SKB_MARKED;
-	}
-
-	return ret;
-}
 /*
 LAN IP:
 A:10.0.0.0-10.255.255.255
@@ -732,6 +687,7 @@ static void detect_white_list_app_skb(struct sk_buff *skb)
 		if (SLA_MODE_DUAL_WIFI != sla_work_mode) {
 			set_app_type(ct, UNKNOW_APP_TYPE);
 		}
+
 	}
 
 	return;
@@ -860,23 +816,20 @@ static int sla_mark_skb(struct sk_buff *skb, const struct nf_hook_state *state)
 	}
 
 	if (SLA_MODE_DUAL_WIFI == sla_work_mode &&
-		(!is_dual_sta_white_app(ct, skb, &app_uid) &&
-		 !is_download_app(app_uid))) {
+		!is_dual_sta_white_app(ct, skb, &app_uid)) {
 		return NF_ACCEPT;
 	}
 
-	if (SLA_MODE_WIFI_CELL == sla_work_mode) {
-		ret = mark_game_app_skb(ct, skb, ctinfo);
+	ret = mark_game_app_skb(ct, skb, ctinfo);
 
-		if (SLA_SKB_MARKED == ret) {
-			goto sla_reroute;
+	if (SLA_SKB_MARKED == ret) {
+		goto sla_reroute;
 
-		} else if (SLA_SKB_ACCEPT == ret) {
-			return NF_ACCEPT;
+	} else if (SLA_SKB_ACCEPT == ret) {
+		return NF_ACCEPT;
 
-		} else if (SLA_SKB_DROP ==  ret) {
-			return NF_DROP;
-		}
+	} else if (SLA_SKB_DROP ==  ret) {
+		return NF_DROP;
 	}
 
 	if (ctinfo == IP_CT_NEW) {
@@ -884,11 +837,13 @@ static int sla_mark_skb(struct sk_buff *skb, const struct nf_hook_state *state)
 
 		if (NULL != sk) {
 			/* add for download app stream */
+			/*
 			ret = mark_download_app(sk, app_uid, ct, skb);
 
 			if (SLA_SKB_MARKED == ret) {
 				goto sla_reroute;
 			}
+			*/
 
 			/* add for video app stream */
 			ret = mark_video_app(sk, app_uid, ct, skb);
@@ -1251,26 +1206,6 @@ static int oplus_sla_set_dual_wifi_app_uid(struct nlattr *nla)
 	return 0;
 }
 
-static int oplus_sla_set_download_app_uid(struct nlattr *nla)
-{
-	u32 *info = (u32 *)NLA_DATA(nla);
-	memset(&download_app_list, 0x0, sizeof(struct oplus_dual_sta_info));
-	download_app_list.count = info[0];
-
-	if (download_app_list.count > 0
-		&& download_app_list.count < DUAL_STA_APP_NUM) {
-		int i;
-
-		for (i = 0; i < download_app_list.count; i++) {
-			download_app_list.uid[i] = info[i + 1];
-			debug("set_download_app_uid count=%d, uid[%d]=%d\n",
-				download_app_list.count, i, download_app_list.uid[i]);
-		}
-	}
-
-	return 0;
-}
-
 static int oplus_sla_set_game_app_uid(struct nlattr *nla)
 {
 	u32 *uidInfo = (u32 *)NLA_DATA(nla);
@@ -1522,10 +1457,6 @@ static int oplus_sla_genl_nlmsg_handle(struct sk_buff *skb,
 
 	case OPLUS_SLA_CMD_CHANGE_DNS_NETWORK:
 		ret = oplus_sla_change_dns_network(nla);
-		break;
-
-	case OPLUS_SLA_CMD_SET_DOWNLOAD_LIST_APP:
-		ret = oplus_sla_set_download_app_uid(nla);
 		break;
 
 	default:

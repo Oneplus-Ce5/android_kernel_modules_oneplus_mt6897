@@ -192,8 +192,10 @@ static int g_get_unique_sensorid(struct adaptor_ctx *ctx, void *arg)
 	ret = subdrv_call(ctx, feature_control,
 		SENSOR_FEATURE_GET_UNIQUE_SENSORID,
 		workbuf.kbuf, &(data->size));
-	if (ret)
+	if (ret) {
+		workbuf_put(&workbuf);
 		return ret;
+	}
 
 	ret = workbuf_put(&workbuf);
 	if (ret)

@@ -4,6 +4,7 @@
 #include <linux/sched.h>
 #include "../../../hbp_core.h"
 #include "../../../hbp_spi.h"
+#include "../../../hbp_healthinfo.h"
 #include "../../../utils/debug.h"
 #include "tcm/synaptics_touchcom_core_dev.h"
 #include "tcm/synaptics_touchcom_func_base.h"
@@ -44,6 +45,15 @@ struct syna_tcm {
     bool probe_done;
     bool is_attn_redirecting;
     bool char_dev_irq_disabled;
+};
+
+enum fingerprint_err_type {
+	FOD_ENABLE_NO_ERROR = 0,
+	/* reserved 1-6 */
+	FINGERPRINT_OUT_MOVE_IN = 6,
+	FINGERPRINT_AREA_NOT_MATCH = 7,
+	ANOTHER_FINGER_ON_NON_FP_ZONE = 8,
+	FINGERPRINT_DOWN_BEFORE_FP_ENABLE = 9,
 };
 
 int syna_cdev_create_sysfs(struct syna_tcm *ptcm, struct platform_device *pdev);

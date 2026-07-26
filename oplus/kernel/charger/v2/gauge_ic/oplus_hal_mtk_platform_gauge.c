@@ -18,7 +18,12 @@
 #include <linux/kobject.h>
 #include <linux/platform_device.h>
 #include <asm/atomic.h>
+#include <linux/version.h>
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+#include <linux/unaligned.h>
+#else
 #include <asm/unaligned.h>
+#endif
 #include <linux/module.h>
 #include <linux/power_supply.h>
 #include <linux/gpio.h>
@@ -48,7 +53,6 @@
 #include <linux/proc_fs.h>
 #include <linux/soc/qcom/smem.h>
 #endif
-#include <linux/version.h>
 #include<linux/gfp.h>
 
 #ifdef OPLUS_SHA1_HMAC
@@ -66,10 +70,15 @@
 #include <linux/build_bug.h>
 
 #include "oplus_hal_mtk_platform_gauge.h"
-#include "../../oplus_gauge.h"
 #include <oplus_chg_wls.h>
 
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
+#include "../../oplus_gauge.h"
 extern struct oplus_gauge_chip *g_gauge_chip;
+#else
+#include "oplus_gauge.h"
+struct oplus_gauge_chip *g_gauge_chip = NULL;
+#endif
 static struct chip_mt6375_gauge *g_mt6375_chip;
 
 enum oplus_track_item_idx {
@@ -196,28 +205,28 @@ static int oplus_mt6375_pack_cali_info(struct gauge_track_cali_info_s *pre,
 	unsigned int pattern;
 
 	pattern = oplus_chg_track_pattern[reason];
-	index = snprintf(buf, OPLUS_CHG_TRACK_MTK_CALI_INFO_LEN,
+	index = scnprintf(buf, OPLUS_CHG_TRACK_MTK_CALI_INFO_LEN,
 			"$$track_reason@@%d$$err_scene@@%s$$info@@(", reason, "gauge_cali");
 	for (i = TRACK_ITEM_START; i < TRACK_ITEM_END; i++) {
 		if (i != TRACK_ITEM_START)
-			index += snprintf(buf + index, OPLUS_CHG_TRACK_MTK_CALI_INFO_LEN - index, ",");
+			index += scnprintf(buf + index, OPLUS_CHG_TRACK_MTK_CALI_INFO_LEN - index, ",");
 		if((pattern & BIT(i)) == 0)
 			continue;
 
 		if (i == TRACK_BATT_CC) {
 			offset++;
-			index += snprintf(buf + index, OPLUS_CHG_TRACK_MTK_CALI_INFO_LEN - index,
+			index += scnprintf(buf + index, OPLUS_CHG_TRACK_MTK_CALI_INFO_LEN - index,
 				"%d", oplus_mt6375_cali_info_item_to_val(cur, i));
 			continue;
 		}
 		if ((offset + i) % 2 == 0)
-			index += snprintf(buf + index, OPLUS_CHG_TRACK_MTK_CALI_INFO_LEN - index,
+			index += scnprintf(buf + index, OPLUS_CHG_TRACK_MTK_CALI_INFO_LEN - index,
 				"%d", oplus_mt6375_cali_info_item_to_val(pre, i));
 		else
-			index += snprintf(buf + index, OPLUS_CHG_TRACK_MTK_CALI_INFO_LEN - index,
+			index += scnprintf(buf + index, OPLUS_CHG_TRACK_MTK_CALI_INFO_LEN - index,
 				"%d", oplus_mt6375_cali_info_item_to_val(cur, i));
 	}
-	index += snprintf(buf + index, OPLUS_CHG_TRACK_MTK_CALI_INFO_LEN - index, ")");
+	index += scnprintf(buf + index, OPLUS_CHG_TRACK_MTK_CALI_INFO_LEN - index, ")");
 
 	if (index > OPLUS_CHG_TRACK_MTK_CALI_INFO_LEN) {
 		chg_err("track info exceeds length limit.");
@@ -689,7 +698,13 @@ static int oplus_mt6375_guage_get_afi_update_done(struct oplus_chg_ic_dev *ic_de
 
 static int oplus_mt6375_guage_get_batt_hmac(struct oplus_chg_ic_dev *ic_dev, bool *pass)
 {
-	*pass = true;
+	if (g_gauge_chip &&
+	    g_gauge_chip->gauge_ops &&
+	    g_gauge_chip->gauge_ops->get_battery_hmac)
+		*pass = g_gauge_chip->gauge_ops->get_battery_hmac();
+	else
+		*pass = true;
+
 	chg_info("*pass = %d\n", *pass);
 	return 0;
 }
@@ -702,9 +717,7 @@ static int oplus_mt6375_guage_set_reset_gauge(struct oplus_chg_ic_dev *ic_dev, c
 	int reset_cc = 0;
 	int rc = 0;
 	int get_soh;
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
 	int get_cc;
-#endif
 	int retry_count = 0;
 
 	if (buf == NULL) {
@@ -724,7 +737,6 @@ static int oplus_mt6375_guage_set_reset_gauge(struct oplus_chg_ic_dev *ic_dev, c
 
 	do {
 		retry_count++;
-		chg_info("%s: Reset retry_count %d\n", __func__, retry_count);
 		if (!g_gauge_chip) {
 			chg_err("%s: Gauge chip not initialized\n", __func__);
 			rc = -ENODEV;
@@ -755,22 +767,24 @@ static int oplus_mt6375_guage_set_reset_gauge(struct oplus_chg_ic_dev *ic_dev, c
 			continue;
 		}
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
 		get_cc = g_gauge_chip->gauge_ops->get_battery_cc();
+		chg_info("%s: Reset retry_count = %d %d %d %d\n", __func__, retry_count, enable, get_soh, get_cc);
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
 		if (get_cc != reset_cc) {
+#else
+		if (get_cc != 0) {
+#endif
 			g_gauge_chip->gauge_ops->set_gauge_cycles(reset_cc);
 			continue;
 		}
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
 		if (get_soh == reset_soh && get_cc == reset_cc) {
-			chg_info("%s: Reset successful\n", __func__);
-			break;
-		}
 #else
-		if (get_soh == reset_soh) {
+		if (get_soh == reset_soh && get_cc == 0) {
+#endif
 			chg_info("%s: Reset successful\n", __func__);
 			break;
 		}
-#endif
 	} while (retry_count < RESET_GAUGE_RETRY_TIMES);
 
 out:
@@ -1057,6 +1071,21 @@ static int oplus_mtk_get_dec_cv_soh(struct oplus_chg_ic_dev *ic_dev, int*dec_soh
 	return 0;
 }
 
+static int oplus_mtk_sync_plugin_state(struct oplus_chg_ic_dev *ic_dev)
+{
+	if (g_gauge_chip == NULL || g_gauge_chip->gauge_ops == NULL) {
+		chg_err("g_gauge_chip is null.\n");
+		return -EINVAL;
+	}
+
+	if (g_gauge_chip->gauge_ops->sync_plugin_state == NULL)
+		return -EINVAL;
+
+	g_gauge_chip->gauge_ops->sync_plugin_state();
+
+	return 0;
+}
+
 static void *oplus_chg_get_func(struct oplus_chg_ic_dev *ic_dev,
 				enum oplus_chg_ic_func func_id)
 {
@@ -1188,6 +1217,10 @@ static void *oplus_chg_get_func(struct oplus_chg_ic_dev *ic_dev,
 		func = OPLUS_CHG_IC_FUNC_CHECK(OPLUS_IC_FUNC_GAUGE_GET_DEC_CV_SOH,
 						   oplus_mtk_get_dec_cv_soh);
 		break;
+	case OPLUS_IC_FUNC_GAUGE_SYNC_PLUGIN:
+		func = OPLUS_CHG_IC_FUNC_CHECK(OPLUS_IC_FUNC_GAUGE_SYNC_PLUGIN,
+							oplus_mtk_sync_plugin_state);
+		break;
 	default:
 		chg_err("this func(=%d) is not supported\n", func_id);
 		func = NULL;
@@ -1268,6 +1301,9 @@ static int mt6375_guage_driver_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+	g_gauge_chip = oplus_mtk_gauge_init();
+#endif
 	g_mt6375_chip = chip;
 	chip->dev = &pdev->dev;
 	platform_set_drvdata(pdev, chip);
@@ -1346,14 +1382,20 @@ error:
 	return rc;
 }
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+static void mt6375_guage_driver_remove(struct platform_device *pdev)
+#else
 static int mt6375_guage_driver_remove(struct platform_device *pdev)
+#endif
 {
 	struct mt6375_device *chip = platform_get_drvdata(pdev);
 
 	platform_set_drvdata(pdev, NULL);
 	devm_kfree(&pdev->dev, chip);
 
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 	return 0;
+#endif
 }
 /**********************************************************
   *

@@ -33,12 +33,21 @@ def define_oplus_local_modules():
             "hybridswap_zram/hybridswap/hybridmain.c",
             "hybridswap_zram/hybridswap/hybridswapd.c",
             "hybridswap_zram/hybridswap/hybridswap.c",
+            "hybridswap_zram/kcompressd.c",
         ]),
         ko_deps = [
             "//vendor/oplus/kernel/mm:oplus_bsp_zsmalloc",
+            "//vendor/oplus/kernel/mm:oplus_bsp_zstdn_o",
         ],
         includes = ["."],
-        local_defines = ["CONFIG_HYBRIDSWAP","CONFIG_HYBRIDSWAP_SWAPD","CONFIG_HYBRIDSWAP_CORE","CONFIG_CRYPTO_LZ4K"],
+        local_defines = [
+            "CONFIG_HYBRIDSWAP",
+            "CONFIG_HYBRIDSWAP_SWAPD",
+            "CONFIG_HYBRIDSWAP_CORE",
+            "CONFIG_CRYPTO_LZ4K",
+            "CONFIG_KCOMPRESSD",
+            "CONFIG_CRYPTO_ZSTDN_O"
+        ],
         conditional_defines = {
              "qcom":  ["CONFIG_QCOM_PANEL_EVENT_NOTIFIER"],
              "mtk":  ["CONFIG_OPLUS_MTK_DRM_GKI_NOTIFY"],
@@ -69,6 +78,17 @@ def define_oplus_local_modules():
     )
 
     define_oplus_ddk_module(
+        name = "oplus_bsp_level_protect",
+
+        srcs = native.glob([
+            "**/*.h",
+            "levelprotect/levelprotect.c",
+        ]),
+        includes = ["."],
+        local_defines = ["CONFIG_OPLUS_LEVEL_PROTECT"],
+    )
+
+    define_oplus_ddk_module(
         name = "oplus_bsp_sigkill_diagnosis",
         srcs = native.glob([
             "sigkill_diagnosis/sigkill_diagnosis.c",
@@ -87,10 +107,7 @@ def define_oplus_local_modules():
             "zram_opt/zram_opt.c",
         ]),
         includes = ["."],
-        local_defines = ["CONFIG_DYNAMIC_TUNING_SWAPPINESS", "CONFIG_OPLUS_BALANCE_ANON_FILE_RECLAIM", "CONFIG_HYBRIDSWAP_SWAPD"],
-        conditional_defines = {
-             "mtk":  ["CONFIG_OPLUS_EXTRA_FREE_KBYTES"],
-        },
+        local_defines = ["CONFIG_DYNAMIC_TUNING_SWAPPINESS", "CONFIG_OPLUS_BALANCE_ANON_FILE_RECLAIM", "CONFIG_HYBRIDSWAP_SWAPD","CONFIG_OPLUS_EXTRA_FREE_KBYTES"],
         copts = select({
             "//build/kernel/kleaf:kocov_is_true": ["-fprofile-arcs", "-ftest-coverage"],
             "//conditions:default": [],
@@ -197,6 +214,43 @@ def define_oplus_local_modules():
         }),
     )
 
+    define_oplus_ddk_module(
+        name = "oplus_bsp_zstdn_o",
+        srcs = native.glob([
+            "**/*.h",
+            "zstd_o/include/*.h",
+            "zstd_o/common/*.h",
+            "zstd_o/compress/*.h",
+            "zstd_o/decompress/*.h",
+            "zstd_o/crypto_zstd.c",
+            "zstd_o/zstd_compress_module.c",
+            "zstd_o/xxhash.c",
+            "zstd_o/common/debug.c",
+            "zstd_o/common/entropy_common.c",
+            "zstd_o/common/error_private.c",
+            "zstd_o/common/fse_decompress.c",
+            "zstd_o/common/zstd_common.c",
+            "zstd_o/compress/fse_compress.c",
+            "zstd_o/compress/hist.c",
+            "zstd_o/compress/huf_compress.c",
+            "zstd_o/compress/zstd_compress.c",
+            "zstd_o/compress/zstd_compress_literals.c",
+            "zstd_o/compress/zstd_compress_sequences.c",
+            "zstd_o/compress/zstd_compress_superblock.c",
+            "zstd_o/compress/zstd_double_fast.c",
+            "zstd_o/compress/zstd_fast.c",
+            "zstd_o/compress/zstd_lazy.c",
+            "zstd_o/compress/zstd_ldm.c",
+            "zstd_o/compress/zstd_opt.c",
+            "zstd_o/zstd_decompress_module.c",
+            "zstd_o/decompress/huf_decompress.c",
+            "zstd_o/decompress/zstd_ddict.c",
+            "zstd_o/decompress/zstd_decompress.c",
+            "zstd_o/decompress/zstd_decompress_block.c"
+        ]),
+        includes = ["."],
+    )
+
     ddk_copy_to_dist_dir(
         name = "oplus_bsp_mm",
         module_list = [
@@ -204,15 +258,16 @@ def define_oplus_local_modules():
             "oplus_bsp_sigkill_diagnosis",
             "oplus_bsp_zram_opt",
             "oplus_exit_mm_optimize",
+            "oplus_bsp_level_protect",
             "oplus_bsp_proactive_compact",
             "oplus_bsp_hybridswap_zram",
             "oplus_bsp_zsmalloc",
             "oplus_bsp_lz4k",
             "oplus_bsp_kswapd_opt",
             "oplus_bsp_kshrink_slabd",
+            "oplus_bsp_zstdn_o",
             # TODO: qcom convert to GKI implementation
             #"oplus_bsp_uxmem_opt",
             #"oplus_bsp_dynamic_readahead",
         ],
     )
-

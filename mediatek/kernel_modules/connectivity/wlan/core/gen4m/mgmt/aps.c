@@ -1570,6 +1570,9 @@ uint8_t apsSanityCheckBssDesc(struct ADAPTER *prAdapter,
 		}
 #endif
 #ifdef OPLUS_WLAN_BUG_STABILITY
+#ifdef OPLUS_WLAN_BUG_STABILITY
+	    if (!prAdapter->rWifiVar.ucRelaxBtmLimit) {
+#endif /* OPLUS_WLAN_BUG_STABILITY */
 		if (eRoamReason == ROAMING_REASON_BTM) {
 			struct BSS_DESC *target =
 				aisGetTargetBssDesc(prAdapter, ucBssIndex);
@@ -1595,6 +1598,9 @@ uint8_t apsSanityCheckBssDesc(struct ADAPTER *prAdapter,
 				}
 			}
 		}
+#ifdef OPLUS_WLAN_BUG_STABILITY
+	}
+#endif /* OPLUS_WLAN_BUG_STABILITY */
 #endif /* OPLUS_WLAN_BUG_STABILITY */
 #ifndef OPLUS_FEATURE_WIFI_MULTI_STA_TO_SAME_BSSID
 		/* onle limited for wlan1 */

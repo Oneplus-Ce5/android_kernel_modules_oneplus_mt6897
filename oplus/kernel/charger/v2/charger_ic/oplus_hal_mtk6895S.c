@@ -39,6 +39,10 @@
 #include <linux/regmap.h>
 #include <linux/of_platform.h>
 #include <linux/rtc.h>
+#include <linux/version.h>
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+#include <linux/vmalloc.h>
+#endif
 
 #include <asm/setup.h>
 
@@ -63,10 +67,19 @@
 #ifdef OPLUS_FEATURE_CHG_BASIC
 #include <linux/usb/typec.h>
 #include <oplus_chg_pps.h>
+#if IS_ENABLED(CONFIG_OPLUS_PD_MANAGER_CHARGER)
+#include <tcpci.h>
+#else
 #include "../../../misc/mediatek/typec/tcpc/inc/tcpci.h"
+#endif
 #include <oplus_chg_wls.h>
 #include <oplus_chg_monitor.h>
+#include <oplus_chg_cpa.h>
 
+#ifndef CONFIG_DISABLE_OPLUS_FUNCTION
+#include <soc/oplus/system/boot_mode.h>
+#include <soc/oplus/system/oplus_project.h>
+#endif
 static int oplus_chg_set_pps_config(struct oplus_chg_ic_dev *ic_dev, int vbus_mv, int ibus_ma);
 static int oplus_chg_set_fixed_pd_config(struct oplus_chg_ic_dev *ic_dev, int vol_mv, int curr_ma);
 static int oplus_pps_get_authentiate(struct oplus_chg_ic_dev *ic_dev);
@@ -102,6 +115,7 @@ static unsigned int adc_vin_reg;
 #define PPS_RANDOM_NUMBER	    4
 #define NO_OF_DATA_OBJECTS_MAX      7
 #define PPS_KEY_COUNT		    4
+#define LOW_BATT_SOC 1
 
 static uint32_t pps_random[PPS_RANDOM_NUMBER] = { 1111, 2222, 3333, 4444 };
 static uint32_t pps_adapter_result[NO_OF_DATA_OBJECTS_MAX] = { 0 };
@@ -361,6 +375,7 @@ int oplus_chg_get_voocphy_support(void)
 }
 EXPORT_SYMBOL(oplus_chg_get_voocphy_support);
 
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 struct oplus_gauge_chip {
 	int gauge_unused;
 };
@@ -374,6 +389,7 @@ void oplus_gauge_init(struct oplus_gauge_chip *chip)
 	return;
 }
 EXPORT_SYMBOL(oplus_gauge_init);
+#endif
 /*end TODO V2*/
 
 int get_uisoc(struct mtk_charger *info)
@@ -402,6 +418,30 @@ int get_uisoc(struct mtk_charger *info)
 	chr_debug("%s:%d\n", __func__,
 		ret);
 	return ret;
+}
+
+int oplus_chg_get_batt_soc(void)
+{
+	int batt_soc = 50; /* default batt_soc set 50 */
+	struct oplus_mms *gauge_topic;
+	union mms_msg_data data = { 0 };
+	int rc;
+
+	gauge_topic = oplus_mms_get_by_name("gauge");
+	if (!gauge_topic)
+		return batt_soc;
+
+	rc = oplus_mms_get_item_data(gauge_topic, GAUGE_ITEM_SOC, &data, true);
+	if (!rc) {
+		batt_soc = data.intval;
+		if (batt_soc < 0) {
+			chg_err("batt soc not ready, batt_soc=%d\n", batt_soc);
+			batt_soc = 50;
+		}
+	}
+
+	chr_info("get batt soc = %d\n", batt_soc);
+	return batt_soc;
 }
 
 int get_battery_voltage(struct mtk_charger *info)
@@ -1016,6 +1056,10 @@ static void mtk_charger_parse_dt(struct mtk_charger *info,
 	u32 val = 0;
 	struct device_node *boot_node = NULL;
 	struct tag_bootmode *tag = NULL;
+	int ret = 0;
+	int i = 0;
+	unsigned int support_subboard_parameter[SUPPORT_PARAMETER_SIZE] = {0};
+	struct temp_param subboard_table[SUPPORT_TABLE_SIZE / 2] = {{0, 0}, };
 
 	boot_node = of_parse_phandle(dev->of_node, "bootmode", 0);
 	if (!boot_node)
@@ -1347,6 +1391,40 @@ static void mtk_charger_parse_dt(struct mtk_charger *info,
 	info->ntc_temp_volt_1840mv = of_property_read_bool(np, "oplus,ntc_temp_volt_1840mv");
 	chr_debug("%s: support_ntc_01c_precision: %d, support_subboard_ntc = %d\n",
 		__func__, info->support_ntc_01c_precision, info->support_subboard_ntc);
+
+	ret = read_signed_data_from_node(np, "oplus,support_subboard_parameter",
+			(s32 *)(support_subboard_parameter), SUPPORT_PARAMETER_SIZE);
+	if (ret < 0) {
+		info->subboard_parameters.parameters_support = 0;
+		info->subboard_parameters.table_support = 0;
+	} else {
+		info->subboard_parameters.parameters_support = support_subboard_parameter[0];
+		info->subboard_parameters.table_support = support_subboard_parameter[1];
+		info->subboard_parameters.i_tap_over_critical_low = support_subboard_parameter[2];
+		info->subboard_parameters.i_rap_pull_up_r = support_subboard_parameter[3];
+		info->subboard_parameters.i_rap_pull_up_voltage = support_subboard_parameter[4];
+		info->subboard_parameters.i_tap_min = support_subboard_parameter[5];
+		info->subboard_parameters.i_tap_max = support_subboard_parameter[6];
+		info->subboard_parameters.i_25c_volt = support_subboard_parameter[7];
+		ret = read_signed_data_from_node(np, "oplus,support_subboard_table",
+			(s32 *)subboard_table, SUPPORT_TABLE_SIZE);
+		if (ret < 0) {
+			info->subboard_parameters.table_support = 0;
+		} else {
+			info->support_subboard_table = vmalloc(sizeof(struct temp_param *) * SUPPORT_TABLE_SIZE / 2);
+			if (info->support_subboard_table) {
+				for (i = 0; i < SUPPORT_TABLE_SIZE / 2; i++) {
+					info->support_subboard_table[i].temperature_r = subboard_table[i].temperature_r;
+					info->support_subboard_table[i].bts_temp = subboard_table[i].bts_temp;
+				}
+			}
+		}
+		chr_debug("%s:%d, %d, %d, %d,%d, %d, %d, %d\n", __func__, info->subboard_parameters.parameters_support,
+				info->subboard_parameters.table_support, info->subboard_parameters.i_tap_over_critical_low,
+				info->subboard_parameters.i_rap_pull_up_r, info->subboard_parameters.i_rap_pull_up_voltage,
+				info->subboard_parameters.i_tap_min, info->subboard_parameters.i_tap_max,
+				info->subboard_parameters.i_25c_volt);
+	}
 
 	if (of_property_read_u32(np, "oplus,sub_board_pull_up_r", &val) >= 0)
 		info->sub_board_pull_up_r = val;
@@ -2475,7 +2553,7 @@ int wakeup_sc_algo_cmd(struct scd_cmd_param_t_1 *data, int subcmd, int para1)
 		int size = SCD_NL_MSG_T_HDR_LEN + sizeof(struct scd_cmd_param_t_1);
 
 		if (size > (PAGE_SIZE << 1))
-			sc_msg = vmalloc(size);
+			sc_msg = (struct sc_nl_msg_t*)vmalloc(size);
 		else {
 			if (in_interrupt())
 				sc_msg = kmalloc(size, GFP_ATOMIC);
@@ -2485,7 +2563,7 @@ int wakeup_sc_algo_cmd(struct scd_cmd_param_t_1 *data, int subcmd, int para1)
 
 		if (sc_msg == NULL) {
 			if (size > PAGE_SIZE)
-				sc_msg = vmalloc(size);
+				sc_msg = (struct sc_nl_msg_t*)vmalloc(size);
 
 			if (sc_msg == NULL)
 				return -1;
@@ -3679,7 +3757,11 @@ static void mtk_charger_init_timer(struct mtk_charger *info)
 #endif /* CONFIG_PM */
 }
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+static void mtk_charger_setup_files(struct platform_device *pdev)
+#else
 static int mtk_charger_setup_files(struct platform_device *pdev)
+#endif
 {
 	int ret = 0;
 	struct proc_dir_entry *battery_dir = NULL, *entry = NULL;
@@ -3759,7 +3841,11 @@ static int mtk_charger_setup_files(struct platform_device *pdev)
 	battery_dir = proc_mkdir("mtk_battery_cmd", NULL);
 	if (!battery_dir) {
 		chr_err("%s: mkdir /proc/mtk_battery_cmd failed\n", __func__);
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 		return -ENOMEM;
+#else
+		return;
+#endif
 	}
 
 	entry = proc_create_data("current_cmd", 0644, battery_dir,
@@ -3787,12 +3873,21 @@ static int mtk_charger_setup_files(struct platform_device *pdev)
 		goto fail_procfs;
 	}
 
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 	return 0;
+#else
+        return;
+#endif
 
 fail_procfs:
 	remove_proc_subtree("mtk_battery_cmd", NULL);
 _out:
+
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 	return ret;
+#else
+	return;
+#endif
 }
 
 void mtk_charger_get_atm_mode(struct mtk_charger *info)
@@ -4980,6 +5075,35 @@ static int oplus_mt6375_set_aicl_point(struct oplus_chg_ic_dev *ic_dev, int vbat
 	return 0;
 }
 
+static int oplus_chg_wls_set_vindpm(struct oplus_chg_ic_dev *ic_dev, int vindpm_mv)
+{
+	int rc = 0;
+	int vol = 0;
+
+	if (!ic_dev) {
+		chg_err("wls set vindpm fail, ic_dev is null\n");
+		return -ENODEV;
+	}
+
+	switch (vindpm_mv) {
+	case WLS_VINDPM_BPP:
+	case WLS_VINDPM_EPP:
+	case WLS_VINDPM_AIRVOOC:
+	case WLS_VINDPM_AIRSVOOC:
+		vol = HW_AICL_POINT_VOL_5V_PHASE1;
+		break;
+	case WLS_VINDPM_DEFAULT:
+		return rc;
+	default:
+		vol = HW_AICL_POINT_VOL_5V_PHASE1;
+		break;
+	}
+
+	rc = oplus_mt6375_set_aicl_point(ic_dev, vol);
+	chg_info("wls set vindpm vol: %d\n", vol);
+	return rc;
+}
+
 static int usb_icl[] = {
 	300, 500, 900, 1200, 1350, 1500, 2000, 2400, 3000,
 };
@@ -5548,6 +5672,7 @@ static int mtk_chg_set_otg_boost_curr_limit(struct oplus_chg_ic_dev *ic_dev, int
 	int rc;
 	struct mtk_charger *info = oplus_chg_ic_get_drvdata(ic_dev);
 	struct charger_device *chg;
+	int batt_soc;
 
 	if (info == NULL) {
 		chg_err("info is NULL");
@@ -5555,7 +5680,14 @@ static int mtk_chg_set_otg_boost_curr_limit(struct oplus_chg_ic_dev *ic_dev, int
 	}
 
 	chg = info->chg1_dev;
-	rc =  charger_dev_set_boost_current_limit(chg, curr_uA);
+	batt_soc = oplus_chg_get_batt_soc();
+	chg_info("mtk_chg_set_otg_boost_curr_limit get batt_soc is %d\n", batt_soc);
+	if ((batt_soc <= LOW_BATT_SOC) && (info->low_batt_otg_boost_curr_ua != 0) &&
+		(info->low_batt_otg_boost_curr_ua <= curr_uA)) {
+		curr_uA = info->low_batt_otg_boost_curr_ua;
+		chg_info("batt_soc is low, set curr %d ua\n", curr_uA);
+	}
+	rc = charger_dev_set_boost_current_limit(chg, curr_uA);
 	if (rc < 0)
 		chg_err("set otg cc err, rc=%d\n", rc);
 	return rc;
@@ -6157,6 +6289,21 @@ out:
 	return rc;
 }
 
+static bool mtk_chg_vooc_protocol_is_disabled(struct mtk_charger *chip)
+{
+	static struct oplus_mms *cpa_topic;
+
+	if (IS_ERR_OR_NULL(cpa_topic)) {
+		cpa_topic = oplus_mms_get_by_name("cpa");
+		if (IS_ERR_OR_NULL(cpa_topic)) {
+			chg_err("cpa topic not found\n");
+			return false;
+		}
+	}
+
+	return !oplus_cpa_protocol_check_enable(cpa_topic, CHG_PROTOCOL_VOOC);
+}
+
 static int mtk_chg_should_disable_pd(struct oplus_chg_ic_dev *ic_dev)
 {
 	struct mtk_charger *chip;
@@ -6175,6 +6322,9 @@ static int mtk_chg_should_disable_pd(struct oplus_chg_ic_dev *ic_dev)
 		vooc_disable = get_effective_result(vooc_disable_votable);
 	else
 		chg_err("VOOC_DISABLE votable not found\n");
+
+	if (mtk_chg_vooc_protocol_is_disabled(chip))
+		vooc_disable = true;
 
 	disable_pd = chip->pd_svooc;
 	if (chip->pd_svooc && vooc_disable) {
@@ -7039,6 +7189,10 @@ static void *oplus_chg_get_func(struct oplus_chg_ic_dev *ic_dev,
 	case OPLUS_IC_FUNC_BUCK_GET_LPD_INFO:
 		func = OPLUS_CHG_IC_FUNC_CHECK(OPLUS_IC_FUNC_BUCK_GET_LPD_INFO, mtk_chg_get_lpd_info);
 		break;
+	case OPLUS_IC_FUNC_BUCK_SET_VINDPM:
+		func = OPLUS_CHG_IC_FUNC_CHECK(OPLUS_IC_FUNC_BUCK_SET_VINDPM,
+					       oplus_chg_wls_set_vindpm);
+		break;
 	default:
 		chg_err("this func(=%d) is not supported\n", func_id);
 		func = NULL;
@@ -7089,7 +7243,9 @@ static struct temp_param sub_board_temp_table[] = {
 	{96,     6132}, {97,     5934}, {98,     5744}, {99,     5561}, {100,    5384}, {101,    5214}, {102,    5051}, {103,    4893},
 	{104,    4741}, {105,    4594}, {106,    4453}, {107,    4316}, {108,    4184}, {109,    4057}, {110,    3934}, {111,    3816},
 	{112,    3701}, {113,    3591}, {114,    3484}, {115,    3380}, {116,    3281}, {117,    3185}, {118,    3093}, {119,    3003},
-	{120,    2916}, {121,    2832}, {122,    2751}, {123,    2672}, {124,    2596}, {125,    2522}
+	{120,    2916}, {121,    2832}, {122,    2751}, {123,    2672}, {124,    2596}, {125,    2522}, {125,    2522}, {125,    2522},
+	{125,    2522}, {125,    2522}, {125,    2522}, {125,    2522}, {125,    2522}, {125,    2522}, {125,    2522}, {125,    2522},
+	{125,    2522}, {125,    2522}, {125,    2522}, {125,    2522},
 };
 
 static struct temp_param charger_ic_temp_table[] = {
@@ -7435,6 +7591,7 @@ static int oplus_get_subboard_temp(void)
 	int sub_board_temp = 0;
 	static bool is_param_init = false;
 	static struct ntc_temp ntc_param = {0};
+	int i = 0;
 
 	if (!pinfo) {
 		chg_err("null pinfo\n");
@@ -7453,7 +7610,23 @@ static int oplus_get_subboard_temp(void)
 		ntc_param.i_table_size = (sizeof(sub_board_temp_table) / sizeof(struct temp_param));
 		is_param_init = true;
 
-		if (pinfo->sub_board_pull_up_r)
+		if (pinfo->subboard_parameters.parameters_support) {
+			ntc_param.i_tap_over_critical_low = pinfo->subboard_parameters.i_tap_over_critical_low;
+			ntc_param.i_rap_pull_up_r = pinfo->subboard_parameters.i_rap_pull_up_r;
+			ntc_param.i_rap_pull_up_voltage = pinfo->subboard_parameters.i_rap_pull_up_voltage;
+			ntc_param.i_tap_min = pinfo->subboard_parameters.i_tap_min;
+			ntc_param.i_tap_max = pinfo->subboard_parameters.i_tap_max;
+			ntc_param.i_25c_volt = pinfo->subboard_parameters.i_25c_volt;
+			if (pinfo->subboard_parameters.table_support && pinfo->support_subboard_table) {
+				for (i = 0; i < SUPPORT_TABLE_SIZE / 2; i++) {
+					ntc_param.pst_temp_table[i].temperature_r = pinfo->support_subboard_table[i].temperature_r;
+					ntc_param.pst_temp_table[i].bts_temp = pinfo->support_subboard_table[i].bts_temp;
+				}
+				ntc_param.i_table_size = (SUPPORT_TABLE_SIZE / 2);
+				kvfree(pinfo->support_subboard_table);
+				pinfo->support_subboard_table = NULL;
+			}
+		} else if (pinfo->sub_board_pull_up_r)
 			ntc_param.i_rap_pull_up_r = pinfo->sub_board_pull_up_r;
 		chg_info("ntc_type:%d,critical_low:%d,pull_up_r=%d,pull_up_voltage=%d,tap_min=%d,tap_max=%d,table_size=%d\n", \
 			ntc_param.e_ntc_type, ntc_param.i_tap_over_critical_low, ntc_param.i_rap_pull_up_r, \
@@ -8451,6 +8624,12 @@ static int mtk_charger_probe(struct platform_device *pdev)
 		chg_err("can't find primary charger!\n");
 	}
 #endif
+#ifndef CONFIG_DISABLE_OPLUS_FUNCTION
+	if (info->chg1_dev && (get_eng_version() == AGING || get_eng_version() == HIGH_TEMP_AGING)) {
+		chg_err("charger_dev_enable_safety_timer disable\n");
+		charger_dev_enable_safety_timer(info->chg1_dev, false);
+	}
+#endif
 
 	mutex_init(&info->cable_out_lock);
 	mutex_init(&info->charger_lock);
@@ -8684,9 +8863,17 @@ reg_ic_err:
 	return 0;
 }
 
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 static int mtk_charger_remove(struct platform_device *dev)
+#else
+static void mtk_charger_remove(struct platform_device *dev)
+#endif
 {
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 	return 0;
+#else
+	return;
+#endif
 }
 
 static void mtk_charger_shutdown(struct platform_device *dev)

@@ -47,7 +47,6 @@
 
 #define WAKEUP_NAME "pogo_wakeup"
 #define KEYBOARD_NAME "pogo_keyboard"
-#define KEYBOARD_NFC_NAME "pogo_keyboard_nfc"
 #define TOUCHPAD_NAME "pogo_touchpad"
 #define KEYBOARD_CORE_NAME "tinno,pogo_keyboard"
 
@@ -257,6 +256,14 @@ struct pogo_keyboard_event {
     unsigned char event;
 };
 
+struct pogo_uevent {
+    struct class *uevent_class;
+    struct device *uevent_dev;
+    char *class_name;
+    char *cdev_name;
+    char *dev_name;
+};
+
 struct pogo_keyboard_data {
     struct input_dev *input_pogo_keyboard;
     unsigned char old[8];
@@ -278,7 +285,12 @@ struct pogo_keyboard_data {
     struct touch_event event;
     unsigned int touchpad_x_max;
     unsigned int touchpad_y_max;
+    unsigned int touchpad_x_resolution;
+    unsigned int touchpad_y_resolution;
+    int prev_finger_count;
     bool touchpad_disable_state;
+    bool touchpad_gesture_state;
+    bool touchpad_gesture_ignore;
     bool keypad_pluginout_state;   //keyboard plugin/out status for factory test.
     struct input_dev *input_wakeup;
 
@@ -361,10 +373,8 @@ struct pogo_keyboard_data {
     struct delayed_work lcd_notify_reg_work;
 
     unsigned long long mac_addr;                //keyboard mac, report when plug in by keyboard
-    struct class *uevent_class;
-    struct device *uevent_dev;
-    struct class *uevent_nfc_class;
-    struct device *uevent_nfc_dev;
+    struct pogo_uevent *pogo;
+    struct pogo_uevent *nfc;
 
     char *tty_name;
     char *keyboard_name;
@@ -414,6 +424,13 @@ struct pogo_keyboard_data {
     unsigned char nfc_status;
 };
 
+typedef struct {
+    uint8_t main_cmd;
+    uint8_t sub_cmd;
+    uint8_t *ack;
+    size_t ack_len;
+    void (*handler)(char *buf, struct pogo_keyboard_data *client);
+} CommandHandler;
 
 extern struct pogo_keyboard_data *pogo_keyboard_client;
 extern char TAG[60];
@@ -434,6 +451,7 @@ void pogo_keyboard_led_report(int key_value);
 
 int touchpad_input_init(void);
 int touchpad_input_report(char *buf);
+void reset_tool_buttons(struct input_dev *input_dev);
 
 extern ssize_t pogo_tty_write(struct file *file, const char __user *buf, size_t count, loff_t *ppos);
 

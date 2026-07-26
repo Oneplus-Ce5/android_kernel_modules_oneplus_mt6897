@@ -70,6 +70,8 @@
 enum {
 	SIA81XX_CHANNEL_L = 0,
 	SIA81XX_CHANNEL_R,
+	SIA81XX_CHANNEL_L2,
+	SIA81XX_CHANNEL_R2,
 };
 
 #endif /* CONFIG_SND_SOC_OPLUS_PA_MANAGER */
@@ -178,7 +180,9 @@ static const char *support_chip_type_name_table[] = {
 	[CHIP_TYPE_SIA9175]  = "sia9175",
 	[CHIP_TYPE_SIA9177]  = "sia9177",
 	[CHIP_TYPE_SIA917X]  = "sia917x",
-	[CHIP_TYPE_SIA8157]  = "sia8157"
+	[CHIP_TYPE_SIA8150]  = "sia8150",
+	[CHIP_TYPE_SIA8157]  = "sia8157",
+	[CHIP_TYPE_SIA8168]  = "sia8167,sia8168,sia8169"
 };
 
 static sipa_dev_t *g_default_sia_dev;
@@ -792,7 +796,8 @@ static bool sipa_is_chip_en(sipa_dev_t *si_pa)
 				return true;
 		} else if (si_pa->chip_type == CHIP_TYPE_SIA8157 ||
 					si_pa->chip_type == CHIP_TYPE_SIA8159 ||
-					si_pa->chip_type == CHIP_TYPE_SIA8159A) {
+					si_pa->chip_type == CHIP_TYPE_SIA8159A ||
+					si_pa->chip_type == CHIP_TYPE_SIA8168) {
 			if ((SIA81XX_ENABLE_LEVEL == gpio_get_value(si_pa->rst_pin))
 				&& sipa_regmap_get_chip_en(si_pa))
 				return true;
@@ -1988,6 +1993,15 @@ static void sia81xx_pa_enable_r(int enable, int mode)
 {
 	sia81xx_pa_enable_by_scene(enable, mode, SIA81XX_CHANNEL_R);
 }
+static void sia81xx_pa_enable_l2(int enable, int mode)
+{
+	sia81xx_pa_enable_by_scene(enable, mode, SIA81XX_CHANNEL_L2);
+}
+
+static void sia81xx_pa_enable_r2(int enable, int mode)
+{
+	sia81xx_pa_enable_by_scene(enable, mode, SIA81XX_CHANNEL_R2);
+}
 #endif /* CONFIG_SND_SOC_OPLUS_PA_MANAGER */
 static int sipa_pvdd_limit_get(
 	struct snd_kcontrol *kcontrol,
@@ -2246,13 +2260,28 @@ static int sipa_spk_mute_ctrl_put(struct snd_kcontrol *kcontrol,
 
 	if (si_pa) {
 		if (speaker_mute_control) {
-			if (sia91xx_soft_mute(si_pa)) {
-				gpio_set_value(si_pa->rst_pin, 1);
+			if (true == si_pa->sipa_on ) {
+				if (false == sipa_regmap_get_chip_en(si_pa)) {
+					pr_info("[ info][%s] %s: chip_en is false, direct return!\n", LOG_FLAG, __func__);
+					return 0;
+				}
+
+				if (sia91xx_soft_mute(si_pa)) {
+					gpio_set_value(si_pa->rst_pin, 1);
+				}
 			}
-		} else if (si_pa->sipa_on == true) {
-			sipa_reg_init(si_pa);
-			sia91xx_dsp_start(si_pa, SNDRV_PCM_STREAM_PLAYBACK);
-			sipa_regmap_check_trimming(si_pa);
+		} else {
+			if (true == si_pa->sipa_on) {
+
+				if (true == sipa_regmap_get_chip_en(si_pa)) {
+					pr_info("[ info][%s] %s: chip_en is true, direct return!\n", LOG_FLAG, __func__);
+					return 0;
+				}
+
+				sipa_reg_init(si_pa);
+				sia91xx_dsp_start(si_pa, SNDRV_PCM_STREAM_PLAYBACK);
+				sipa_regmap_check_trimming(si_pa);
+			}
 		}
 	}
 
@@ -2599,7 +2628,9 @@ static void put_sipa_dev(sipa_dev_t *si_pa)
 static unsigned int get_chip_type(const char *name)
 {
 	int i = 0, len = 0;
-
+	char *temp, *copy_p;
+	const char *delim = ",";
+	char chip_type_copy[64];
 	if (NULL == name)
 		return CHIP_TYPE_UNKNOWN;
 
@@ -2607,11 +2638,27 @@ static unsigned int get_chip_type(const char *name)
 		LOG_FLAG, __func__, name);
 
 	len = strlen(name);
-	for (i = 0; i < ARRAY_SIZE(support_chip_type_name_table); i++) {
-		if (strlen(support_chip_type_name_table[i]) == len &&
-			0 == memcmp(support_chip_type_name_table[i], name, len)) {
-			pr_info("[ info][%s] %s: chip_type = %d\r\n", LOG_FLAG, __func__, i);
-			return i;
+		for (i = 0; i < ARRAY_SIZE(support_chip_type_name_table); i++) {
+		if (strstr(support_chip_type_name_table[i], delim) == NULL) {
+			if (strlen(support_chip_type_name_table[i]) == len &&
+				0 == memcmp(support_chip_type_name_table[i], name, len)) {
+				pr_info("[ info][%s] %s: chip_type = %d\r\n", LOG_FLAG, __func__, i);
+				return i;
+			}
+		}
+		else {
+			memcpy((void *)chip_type_copy, support_chip_type_name_table[i], strlen(support_chip_type_name_table[i]));
+			copy_p = chip_type_copy;
+			temp = strsep(&copy_p, delim);
+
+			while (temp) {
+				if (strcmp(temp, name)) {
+					temp = strsep(&copy_p, delim);
+				}
+				else {
+					return i;
+				}
+			}
 		}
 	}
 
@@ -2620,6 +2667,7 @@ static unsigned int get_chip_type(const char *name)
 
 /* CHIP_TYPE_SIA81X9 */
 static const uint32_t sia81x9_list[] = {
+	CHIP_TYPE_SIA8168,
 	CHIP_TYPE_SIA8157,
 	CHIP_TYPE_SIA8159,
 	CHIP_TYPE_SIA8159A,
@@ -2629,7 +2677,8 @@ static const uint32_t sia81x9_list[] = {
 /* CHIP_TYPE_SIA8152X */
 static const uint32_t sia8152x_list[] = {
 	CHIP_TYPE_SIA8152S,	// first chip reg range should cover all other chips
-	CHIP_TYPE_SIA8152
+	CHIP_TYPE_SIA8152,
+	CHIP_TYPE_SIA8150
 };
 
 /* CHIP_TYPE_SIA917X */
@@ -3053,6 +3102,32 @@ int sipa_i2c_probe(
 				speaker_device->speaker_mute_get = sia81xx_speaker_mute_get;
 				oplus_pa_sia_node = oplus_speaker_pa_register(speaker_device);
 				pr_info("[ info][%s] %s():,oplus_register end\r\n", LOG_FLAG, __func__);
+			} else if ((si_pa->channel_num == 2) && (speaker_device != NULL)) {
+				speaker_device->chipset = MFR_SI;
+				speaker_device->type = L_SPK;
+				speaker_device->vdd_need = 0;
+				speaker_device->speaker_enable_set = sia81xx_pa_enable_l2;
+				speaker_device->boost_voltage_set = sia81xx_volme_boost_set;
+				speaker_device->boost_voltage_get = sia81xx_volme_boost_get;
+				speaker_device->spk_mode_set = sia81xx_audio_scene_set;
+				speaker_device->spk_mode_get = sia81xx_audio_scene_get;
+				speaker_device->speaker_mute_set = sia81xx_speaker_mute_set;
+				speaker_device->speaker_mute_get = sia81xx_speaker_mute_get;
+				oplus_pa_sia_node = oplus_speaker_pa_register(speaker_device);
+				pr_info("[ info][%s] %s():,oplus_register end\r\n", LOG_FLAG, __func__);
+			} else if ((si_pa->channel_num == 3) && (speaker_device != NULL)) {
+				speaker_device->chipset = MFR_SI;
+				speaker_device->type = R_SPK;
+				speaker_device->vdd_need = 0;
+				speaker_device->speaker_enable_set = sia81xx_pa_enable_r2;
+				speaker_device->boost_voltage_set = sia81xx_volme_boost_set;
+				speaker_device->boost_voltage_get = sia81xx_volme_boost_get;
+				speaker_device->spk_mode_set = sia81xx_audio_scene_set;
+				speaker_device->spk_mode_get = sia81xx_audio_scene_get;
+				speaker_device->speaker_mute_set = sia81xx_speaker_mute_set;
+				speaker_device->speaker_mute_get = sia81xx_speaker_mute_get;
+				oplus_pa_sia_node = oplus_speaker_pa_register(speaker_device);
+				pr_info("[ info][%s] %s():,oplus_register end\r\n", LOG_FLAG, __func__);
 			}
 		} else {
 			if (speaker_device == NULL) {
@@ -3070,6 +3145,10 @@ int sipa_i2c_probe(
 				speaker_device->speaker_protection_set = sia81xx_pa_enable_l;
 			} else if ((si_pa->channel_num == 1) && (speaker_device != NULL)) {
 				speaker_device->speaker_protection_set = sia81xx_pa_enable_r;
+			} else if ((si_pa->channel_num == 2) && (speaker_device != NULL)) {
+				speaker_device->speaker_protection_set = sia81xx_pa_enable_l2;
+			} else if ((si_pa->channel_num == 3) && (speaker_device != NULL)) {
+				speaker_device->speaker_protection_set = sia81xx_pa_enable_r2;
 			}
 			if (new_speaker_device_node == true) {
 				pr_info("[ info][%s] %s():,oplus_register speaker protection algorithm func\r\n", LOG_FLAG, __func__);

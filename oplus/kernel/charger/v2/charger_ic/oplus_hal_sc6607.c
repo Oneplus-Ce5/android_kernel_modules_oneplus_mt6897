@@ -2,7 +2,7 @@
 /*
  * Copyright (C) 2022-2023 Oplus. All rights reserved.
  */
-#define pr_fmt(fmt) "[sc6607]:%s: " fmt, __func__
+#define pr_fmt(fmt) "[sc6607]:[%s][%d]: " fmt, __func__, __LINE__
 #include <linux/gpio.h>
 #include <linux/i2c.h>
 #include <linux/init.h>
@@ -46,6 +46,8 @@
 #include <oplus_chg.h>
 #include <ufcs_class.h>
 #include "oplus_hal_sc6607.h"
+#include <oplus_chg_pps.h>
+#include <tcpm.h>
 #include "../voocphy/oplus_voocphy.h"
 
 #ifdef CONFIG_OPLUS_CHARGER_MTK
@@ -173,7 +175,6 @@ struct sc6607 {
 	struct delayed_work hk_err_load_trigger_work;
 	struct delayed_work hw_bc12_detect_work;
 	struct delayed_work init_status_work;
-	struct delayed_work sc6607_aicr_setting_work;
 	struct delayed_work init_status_check_work;
 	struct delayed_work tcpc_complete_work;
 	struct delayed_work get_voocphy_info_work;
@@ -183,15 +184,10 @@ struct sc6607 {
 	bool pr_swap;
 	bool disable_tcpc_irq;
 #ifdef CONFIG_OPLUS_CHARGER_MTK
-	int pd_type;
 	struct adapter_device *pd_adapter;
 	struct mutex charger_pd_lock;
 	struct charger_device *chg_dev;
 #endif
-	int aicr;
-	int pd_curr_max;
-	int main_curr_max;
-	int charger_current_pre;
 	bool disable_qc;
 	bool pdqc_setup_5v;
 	int  qc_to_9v_count;
@@ -212,18 +208,25 @@ struct sc6607 {
 	bool use_vooc_phy;
 	struct votable *chg_disable_votable;
 	struct oplus_chg_ic_dev *ic_dev;
-	struct oplus_mms *common_topic;
-	struct mms_subscribe *common_subs;
 	struct oplus_mms *err_topic;
 	struct mms_subscribe *err_subs;
-	struct oplus_mms *wired_topic;
-	struct mms_subscribe *wired_subs;
+	struct oplus_mms *comm_topic;
+	struct mms_subscribe *comm_subs;
 
 	int found_cp_client_count;
 	struct oplus_voocphy_manager *voocphy;
 
 	struct tcpc_device *tcpc;
 	struct notifier_block pd_nb;
+
+	int cap_nr;
+	int pd_type;
+	int pd_chg_volt;
+	pd_msg_data pdo[PPS_PDO_MAX];
+	struct delayed_work sourcecap_done_work;
+	struct delayed_work charger_suspend_recovery_work;
+
+	struct delayed_work flash_mode_checkout_work;
 };
 
 struct sc6607_alert_handler {
@@ -311,8 +314,6 @@ static const char *const dpdm_str[] = {
 	"higher than 3v",
 };
 
-static int sc6607_get_tsbus(struct sc6607 *chip);
-static int sc6607_get_tsbat(struct sc6607 *chip);
 static void sc6607_check_ic_suspend(struct sc6607 *chip);
 static int oplus_sc6607_charger_suspend(struct sc6607 *chip);
 static int sc6607_dpdm_irq_handle(struct sc6607 *chip);
@@ -320,12 +321,11 @@ static int bc12_detect_run(struct sc6607 *chip);
 static int sc6607_track_match_hk_err(struct sc6607 *chip, u8 data);
 static int sc6607_init_device(struct sc6607 *chip);
 static int sc6607_force_dpdm(struct sc6607 *chip, bool enable);
-static void sc6607_aicr_setting_work_callback(struct work_struct *work);
 static void oplus_notify_hvdcp_detach_stat(struct sc6607 *chip);
 static int sc6607_input_present(struct oplus_chg_ic_dev *ic_dev, bool *present);
 static int sc6607_get_bc12_result(struct oplus_chg_ic_dev *ic_dev, int *type);
 static int sc6607_set_aicl_point(struct oplus_chg_ic_dev *ic_dev, int vbatt);
-int sc6607_tsbus_tsbat_to_convert(struct sc6607 *chip, u64 adc_value, int adc_module);
+static int sc6607_tsbus_tsbat_to_convert(struct sc6607 *chip, u64 adc_value, int adc_module);
 #ifndef CONFIG_OPLUS_CHARGER_MTK
 static int sc6607_request_dpdm(struct sc6607 *chip, bool enable);
 #endif
@@ -336,9 +336,93 @@ static const struct charger_properties  sc6607_chg_props = {
 };
 #endif
 
-static int oplus_chg_get_vooc_charging(void)
+static int oplus_chg_suspend_charger(bool suspend, const char *client_str)
 {
-	int vooc_charging_status = 0;
+	struct votable *suspend_votable;
+	int rc;
+
+	suspend_votable = find_votable("WIRED_CHARGE_SUSPEND");
+	if (!suspend_votable) {
+		chg_err("WIRED_CHARGE_SUSPEND votable not found\n");
+		return -EINVAL;
+	}
+
+	rc = vote(suspend_votable, client_str, suspend, 1, false);
+	if (rc < 0)
+		chg_err("%s charger error, rc = %d\n",
+		        suspend ? "suspend" : "unsuspend", rc);
+	else
+		chg_info("%s charger\n", suspend ? "suspend" : "unsuspend");
+
+	return rc;
+}
+
+static int oplus_chg_set_icl_by_vote(int icl, const char *client_str)
+{
+	struct votable *icl_votable;
+	int rc;
+
+	icl_votable = find_votable("WIRED_ICL");
+	if (!icl_votable) {
+		chg_err("WIRED_ICL votable not found\n");
+		return -EINVAL;
+	}
+
+	rc = vote(icl_votable, client_str, true, icl, true);
+	if (rc < 0)
+		chg_err("set icl error: icl = %d, rc = %d\n", icl, rc);
+	else
+		chg_info("real icl = %d\n", icl);
+
+	return rc;
+}
+
+static void oplus_charger_suspend_recovery_work(struct work_struct *work)
+{
+	chg_info("voted suspend recovery, unsuspend\n");
+	oplus_chg_suspend_charger(false, PD_PDO_ICL_VOTER);
+	oplus_chg_suspend_charger(false, USB_IBUS_DRAW_VOTER);
+	oplus_chg_suspend_charger(false, TCPC_IBUS_DRAW_VOTER);
+}
+
+static int oplus_get_max_current_from_fixed_pdo(struct sc6607 *chip, int volt)
+{
+	int i = 0;
+	if (chip->pdo[0].pdo_data == 0) {
+		chg_err("get pdo info error\n");
+		return -EINVAL;
+	}
+
+	for (i = 0; i < (PPS_PDO_MAX - 1); i++) {
+		if (chip->pdo[i].pdo_type != USBPD_PDMSG_PDOTYPE_FIXED_SUPPLY)
+			continue;
+
+		if (volt <= PD_PDO_VOL(chip->pdo[i].voltage_50mv)) {
+			chg_info("SourceCap[%d]: %08X, FixedSupply PDO V=%d mV, I=%d mA,"
+				"UsbCommCapable=%d, USBSuspendSupported:%d\n", i,
+				chip->pdo[i].pdo_data, PD_PDO_VOL(chip->pdo[i].voltage_50mv),
+				PD_PDO_CURR_MAX(chip->pdo[i].max_current_10ma),
+				chip->pdo[i].usb_comm_capable, chip->pdo[i].usb_suspend_supported);
+			return PD_PDO_CURR_MAX(chip->pdo[i].max_current_10ma);
+		}
+	}
+	return -EINVAL;
+}
+
+static void oplus_sourcecap_done_work(struct work_struct *work)
+{
+	struct sc6607 *chip = container_of(work, struct sc6607, sourcecap_done_work.work);
+	int max_pdo_current = 0;
+
+	/*set default input current from pdo*/
+	max_pdo_current = oplus_get_max_current_from_fixed_pdo(chip, VBUS_5V);
+	if (max_pdo_current >= 0)
+		oplus_chg_set_icl_by_vote(max_pdo_current, PD_PDO_ICL_VOTER);
+}
+
+static int oplus_chg_get_fastchg_commu_ing(void)
+{
+	int fastchg_commu_ing = 0;
 	struct oplus_mms *vooc_topic;
 	union mms_msg_data data = { 0 };
 	int rc;
@@ -347,11 +431,11 @@ static int oplus_chg_get_vooc_charging(void)
 	if (!vooc_topic)
 		return 0;
 
-	rc = oplus_mms_get_item_data(vooc_topic, VOOC_ITEM_VOOC_CHARGING, &data, true);
+	rc = oplus_mms_get_item_data(vooc_topic, VOOC_ITEM_FASTCHG_COMMU_ING, &data, true);
 	if (!rc)
-		vooc_charging_status = data.intval;
+		fastchg_commu_ing = data.intval;
 
-	return vooc_charging_status;
+	return fastchg_commu_ing;
 }
 
 static bool oplus_pd_sdp_port(void)
@@ -398,6 +482,8 @@ static void oplus_tcpc_complete_work(struct work_struct *work)
 		chg_info("type_c_port0 not found retry count=%d\n", retry_count);
 		if (retry_count < OPLUS_TCPC_RETRY_COUNT) {
 			schedule_delayed_work(&chip->tcpc_complete_work, OPLUS_TCPC_WORK_DELAY);
+			return;
+		} else {
 			return;
 		}
 	}
@@ -514,6 +600,35 @@ static int sc6607_bulk_write(struct sc6607 *chip, u8 reg, u8 *val, size_t count)
 	return ret;
 }
 
+static int sc6607_voocphy_read_byte(struct i2c_client *client, u8 reg, u8 *data)
+{
+	s32 ret;
+	int retry = SC6607_I2C_RETRY_WRITE_MAX_COUNT;
+	struct sc6607 *chip;
+
+	chip = i2c_get_clientdata(client);
+
+	ret = i2c_smbus_read_byte_data(client, reg);
+	if (ret < 0) {
+		while (retry > 0 && (chip && atomic_read(&chip->driver_suspended) == 0)) {
+			usleep_range(SC6607_I2C_RETRY_DELAY_US, SC6607_I2C_RETRY_DELAY_US);
+			ret = i2c_smbus_read_byte_data(client, reg);
+			if (ret < 0)
+				retry--;
+			else
+				break;
+		}
+	}
+
+	*data = (u8)ret;
+
+	if (ret < 0) {
+		chg_err("i2c bulk write failed: can't write 0x%0x, ret:%d\n", reg, ret);
+		return ret;
+	}
+	return 0;
+}
+
 __maybe_unused static int sc6607_read_byte(struct sc6607 *chip, u8 reg, u8 *data)
 {
 	int ret;
@@ -612,9 +727,6 @@ static void sc6607_bc12_timeout_func(struct timer_list *timer)
 {
 	struct sc6607 *chip = container_of(timer, struct sc6607, bc12_timeout);
 
-	if (!chip)
-		return;
-
 	chg_info("BC1.2 timeout\n");
 	schedule_delayed_work(&chip->hw_bc12_detect_work, msecs_to_jiffies(0));
 }
@@ -640,6 +752,21 @@ static int sc6607_bc12_timeout_cancel(struct sc6607 *chip)
 	chg_info("del bc12_timeout\n");
 	del_timer(&chip->bc12_timeout);
 	return 0;
+}
+
+static int oplus_chg_get_cp_enable(struct sc6607 *chip)
+{
+	u8 cp_enable = 0;
+	int ret = 0;
+
+	if (!chip)
+		return 0;
+
+	ret = sc6607_field_read(chip, F_CP_EN, &cp_enable);
+	if (ret < 0)
+		chg_info("read F_CP_EN fail, ret=%d\n", ret);
+
+	return cp_enable;
 }
 
 static int bc12_update_dpdm_state(struct sc6607 *chip)
@@ -1017,16 +1144,9 @@ static void sc6607_soft_bc12_work_func(struct work_struct *work)
 {
 	struct delayed_work *dwork = to_delayed_work(work);
 	struct soft_bc12 *bc = container_of(dwork, struct soft_bc12, detect_work);
-	struct sc6607 *chip;
+	struct sc6607 *chip = container_of(bc, struct sc6607, bc12);
 
-	if (!bc)
-		return;
-
-	chip = container_of(bc, struct sc6607, bc12);
-	if (!chip)
-		return;
-
-	if (!chip || !bc12_should_run(chip))
+	if (!bc12_should_run(chip))
 		return;
 
 	bc12_update_dpdm_state(chip);
@@ -1114,9 +1234,6 @@ static void sc6607_hw_bc12_work_func(struct work_struct *work)
 {
 	struct delayed_work *dwork = to_delayed_work(work);
 	struct sc6607 *chip = container_of(dwork, struct sc6607, hw_bc12_detect_work);
-
-	if (!chip)
-		return;
 
 	sc6607_detect_init(chip);
 	chip->bc12_try_count = 0;
@@ -1307,7 +1424,7 @@ static int sc6607_adc_read_ibus(struct sc6607 *chip)
 	if (!chip)
 		return -EINVAL;
 
-	if (oplus_chg_get_vooc_charging()) {
+	if (chip->voocphy && oplus_chg_get_fastchg_commu_ing()) {
 		chg_info("svooc in communication\n");
 		return chip->voocphy->cp_ichg;
 	} else {
@@ -1324,7 +1441,7 @@ static int sc6607_adc_read_vbus_volt(struct sc6607 *chip)
 	if (!chip)
 		return -EINVAL;
 
-	if (oplus_chg_get_vooc_charging()) {
+	if (chip->voocphy && oplus_chg_get_fastchg_commu_ing()) {
 		chg_info("svooc in communication\n");
 		return chip->voocphy->cp_vbus;
 	}
@@ -1341,6 +1458,10 @@ static int sc6607_adc_read_tsbus(struct sc6607 *chip)
 	if (!chip)
 		return -EINVAL;
 
+	if (chip->voocphy && oplus_chg_get_fastchg_commu_ing()) {
+		chg_info("svooc in communication\n");
+		return chip->voocphy->cp_tsbus;
+	}
 	tsbus = sc6607_hk_get_adc(chip, SC6607_ADC_TSBUS);
 
 	return tsbus;
@@ -1353,6 +1474,10 @@ static int sc6607_adc_read_tsbat(struct sc6607 *chip)
 	if (!chip)
 		return -EINVAL;
 
+	if (chip->voocphy && oplus_chg_get_fastchg_commu_ing()) {
+		chg_info("svooc in communication\n");
+		return chip->voocphy->cp_tsbat;
+	}
 	tsbat = sc6607_hk_get_adc(chip, SC6607_ADC_TSBAT);
 
 	return tsbat;
@@ -2255,16 +2380,30 @@ static int sc6607_hk_irq_handle(struct sc6607 *chip)
 	if (atomic_read(&chip->driver_suspended))
 		chg_info("suspended and wait %d ms\n", SC6607_WAIT_RESUME_TIME);
 
-	ret = sc6607_read_byte(chip, SC6607_REG_HK_INT_STAT, &val[0]);
-	if (ret) {
-		chg_err("read hk int stat reg failed\n");
-		return -EINVAL;
-	}
+	if (chip->voocphy && oplus_chg_get_fastchg_commu_ing()) {
+		ret = sc6607_voocphy_read_byte(chip->client, SC6607_REG_HK_INT_STAT, &val[0]);
+		if (ret) {
+			chg_err("read hk int stat reg failed\n");
+			return -EINVAL;
+		}
 
-	ret = sc6607_read_byte(chip, SC6607_REG_CHG_INT_STAT, &val[1]);
-	if (ret) {
-		chg_err("read chg int stat reg failed\n");
-		return -EINVAL;
+		ret = sc6607_voocphy_read_byte(chip->client, SC6607_REG_CHG_INT_STAT, &val[1]);
+		if (ret) {
+			chg_err("read chg int stat reg failed\n");
+			return -EINVAL;
+		}
+	} else {
+		ret = sc6607_read_byte(chip, SC6607_REG_HK_INT_STAT, &val[0]);
+		if (ret) {
+			chg_err("read hk int stat reg failed\n");
+			return -EINVAL;
+		}
+
+		ret = sc6607_read_byte(chip, SC6607_REG_CHG_INT_STAT, &val[1]);
+		if (ret) {
+			chg_err("read chg int stat reg failed\n");
+			return -EINVAL;
+		}
 	}
 
 	prev_pg = chip->power_good;
@@ -2273,6 +2412,16 @@ static int sc6607_hk_irq_handle(struct sc6607 *chip)
 	chip->power_good = (vac_present) && (vbus_present);
 	chg_info("prev_pg:%d, now_pg:%d, val[0]:0x%x, val[1]:0x%x, camera_on:%d\n",
 			prev_pg, chip->power_good, val[0], val[1], chip->camera_on);
+
+	if (chip->camera_on) {
+		chg_info("camera_on\n");
+		if(prev_pg && !chip->power_good) {
+			chip->hvdcp_can_enabled = false;
+			chip->qc_to_9v_count = 0;
+		}
+		goto out;
+	}
+
 	if (vac_present && !chip->open_adc_by_vac) {
 		sc6607_field_write(chip, F_ADC_EN, 1);
 		chip->open_adc_by_vac = true;
@@ -2283,15 +2432,6 @@ static int sc6607_hk_irq_handle(struct sc6607 *chip)
 
 	if (chip->power_good != prev_pg)
 		oplus_sc6607_set_mivr_by_battery_vol(chip);
-
-	if (chip->camera_on) {
-		chg_info("camera_on\n");
-		if(prev_pg && !chip->power_good) {
-			chip->hvdcp_can_enabled = false;
-			chip->qc_to_9v_count = 0;
-		}
-		goto out;
-	}
 
 	if ((!prev_pg && chip->power_good) || chip->wd_rerun_detect) {
 		oplus_chg_ic_virq_trigger(chip->ic_dev, OPLUS_IC_VIRQ_PLUGIN);
@@ -2318,7 +2458,6 @@ static int sc6607_hk_irq_handle(struct sc6607 *chip)
 		}
 		sc6607_field_write(chip, F_VBUS_PD, 0);
 		sc6607_enable_enlim(chip);
-		sc6607_set_input_current_limit(chip, min(SC6607_DEFAULT_MIN_IBUS_100MA, chip->pd_curr_max));
 		if (atomic_read(&chip->charger_suspended))
 			oplus_sc6607_charger_suspend(chip);
 		sc6607_inform_charger_type(chip);
@@ -2351,7 +2490,7 @@ static int sc6607_hk_irq_handle(struct sc6607 *chip)
 					bc12_detect_run(chip);
 				else {
 					if (chip->hw_bc12_detect_work.work.func)
-						schedule_delayed_work(&chip->hw_bc12_detect_work, msecs_to_jiffies(100));
+						schedule_delayed_work(&chip->hw_bc12_detect_work, msecs_to_jiffies(140));
 				}
 			}
 		}
@@ -2372,7 +2511,6 @@ static int sc6607_hk_irq_handle(struct sc6607 *chip)
 			bc12_set_dp_state(chip, DPDM_HIZ);
 			bc12_set_dm_state(chip, DPDM_HIZ);
 		}
-		sc6607_set_input_current_limit(chip, SC6607_DEFAULT_MIN_IBUS_100MA);
 
 		mutex_lock(&chip->bc12.running_lock);
 		chip->bc12.detect_ing = false;
@@ -2383,8 +2521,6 @@ static int sc6607_hk_irq_handle(struct sc6607 *chip)
 		chip->oplus_chg_type = POWER_SUPPLY_TYPE_UNKNOWN;
 		chip->hvdcp_can_enabled = false;
 		chip->qc_to_9v_count = 0;
-		chip->charger_current_pre = -1;
-		chip->aicr = SC6607_DEFAULT_MIN_IBUS_100MA;
 
 #ifdef CONFIG_OPLUS_CHARGER_MTK
 		oplus_chg_pullup_dp_set(false);
@@ -2559,7 +2695,7 @@ static int sc6607_check_wd_timeout_fault(struct sc6607 *chip)
 	if (!chip)
 		return -EINVAL;
 
-	ret = sc6607_read_byte(chip, SC6607_REG_HK_FLT_FLG, &val);
+	ret = sc6607_voocphy_read_byte(chip->client, SC6607_REG_HK_FLT_FLG, &val);
 	if (ret < 0) {
 		chg_err("read reg 0x%x failed\n", SC6607_REG_HK_FLT_FLG);
 		return ret;
@@ -2624,7 +2760,7 @@ static irqreturn_t sc6607_irq_handler(int irq, void *data)
 
 	oplus_keep_resume_wakelock(chip, true);
 
-	ret = sc6607_read_byte(chip, SC6607_REG_HK_GEN_FLG, &val);
+	ret = sc6607_voocphy_read_byte(chip->client, SC6607_REG_HK_GEN_FLG, &val);
 	if (ret < 0) {
 		chg_err("read reg 0x%x failed\n", SC6607_REG_HK_GEN_FLG);
 		goto irq_out;
@@ -3215,6 +3351,7 @@ static int oplus_sc6607_set_aicr(struct sc6607 *chip, int current_ma)
 	int chg_type = 0;
 	int charger_type;
 	bool present = false;
+	int max_pdo_current;
 
 	if (!chip)
 		return -EINVAL;
@@ -3243,16 +3380,8 @@ static int oplus_sc6607_set_aicr(struct sc6607 *chip, int current_ma)
 	}
 
 	aicl_point_temp = aicl_point;
-	current_ma = min(chip->main_curr_max, chip->pd_curr_max);
-	chg_info("usb input max current limit=%d, aicl_point_temp=%d g_charger_current_pre=%d\n", current_ma,
-			aicl_point_temp, chip->charger_current_pre);
-
-	if (chip->charger_current_pre == current_ma) {
-		chg_err("charger_current_pre == current_ma = %d.\n", current_ma);
-		return 0;
-	} else {
-		chip->charger_current_pre = current_ma;
-	}
+	chg_info("usb input max current limit=%d, aicl_point_temp=%d \n", current_ma,
+			aicl_point_temp);
 
 	if (current_ma <= 0) {
 		sc6607_set_input_current_limit(chip, 0);
@@ -3272,6 +3401,23 @@ static int oplus_sc6607_set_aicr(struct sc6607 *chip, int current_ma)
 			}
 			rc = oplus_chg_usb_set_input_current(chip, current_ma, aicl_point);
 			goto aicl_rerun;
+		}
+	}
+
+	if (oplus_chg_get_common_charge_icl_support_flags()) {
+		max_pdo_current = oplus_get_max_current_from_fixed_pdo(chip, chip->pd_chg_volt);
+		chg_info("max_pdo_current:%d ma\n", max_pdo_current);
+
+		if (max_pdo_current >= 0)
+			current_ma = min(current_ma, max_pdo_current);
+		if (current_ma < DEFAULT_CURR_BY_CC) {
+			cancel_delayed_work_sync(&chip->charger_suspend_recovery_work);
+			oplus_chg_suspend_charger(true, PD_PDO_ICL_VOTER);
+			schedule_delayed_work(&chip->charger_suspend_recovery_work,
+			                      msecs_to_jiffies(SUSPEND_RECOVERY_DELAY_MS));
+			goto aicl_rerun;
+		} else {
+			oplus_chg_suspend_charger(false, PD_PDO_ICL_VOTER);
 		}
 	}
 
@@ -3356,13 +3502,11 @@ static int oplus_sc6607_set_aicr(struct sc6607 *chip, int current_ma)
 
 aicl_pre_step:
 	sc6607_set_input_current_limit(chip, usb_icl[i]);
-	chip->charger_current_pre = usb_icl[i];
 	chg_info("aicl_pre_step: current limit aicl chg_vol = %d j[%d] = %d sw_aicl_point:%d, \
 		main %d mA, slave %d mA\n",
 		chg_vol, i, usb_icl[i], aicl_point_temp, main_cur, slave_cur);
 	return rc;
 aicl_end:
-	chip->charger_current_pre = usb_icl[i];
 	sc6607_set_input_current_limit(chip, usb_icl[i]);
 	chg_info("aicl_end: current limit aicl chg_vol = %d j[%d] = %d sw_aicl_point:%d, \
 		main %d mA, slave %d mA\n",
@@ -3371,36 +3515,12 @@ aicl_rerun:
 	return rc;
 }
 
-static int oplus_sc6607_chg_set_aicr(struct sc6607 *chip, int current_ma)
-{
-	if (!chip)
-		return -EINVAL;
-
-	chip->main_curr_max = current_ma;
-	return oplus_sc6607_set_aicr(chip, chip->main_curr_max);
-}
-
-static int oplus_sc6607_set_input_current_limit(struct sc6607 *chip, int current_ma)
-{
-	int ret;
-
-	if (!chip)
-		return -EINVAL;
-
-	chg_info("current = %d\n", current_ma);
-	chip->aicr = current_ma;
-	ret = oplus_sc6607_chg_set_aicr(chip, current_ma);
-
-	return ret;
-}
-
 static int oplus_sc6607_charging_disable(struct sc6607 *chip)
 {
 	if (!chip)
 		return -EINVAL;
 
 	chg_info("disable");
-	chip->charger_current_pre = -1;
 	sc6607_disable_watchdog_timer(chip);
 	chip->hw_aicl_point = SC6607_HW_AICL_POINT_VOL_5V_PHASE1;
 	sc6607_set_input_volt_limit(chip, chip->hw_aicl_point);
@@ -3618,17 +3738,6 @@ static void sc6607_check_ic_suspend(struct sc6607 *chip)
 	}
 }
 
-static void sc6607_aicr_setting_work_callback(struct work_struct *work)
-{
-	struct delayed_work *dwork = to_delayed_work(work);
-	struct sc6607 *chip = container_of(dwork, struct sc6607, sc6607_aicr_setting_work);
-
-	if (!chip)
-		return;
-
-	oplus_sc6607_chg_set_aicr(chip, chip->aicr);
-}
-
 static int oplus_sc6607_get_vbus(struct sc6607 *chip)
 {
 	if (!chip)
@@ -3644,9 +3753,6 @@ static void sc6607_init_status_work(struct work_struct *work)
 	int ret = 0;
 	struct delayed_work *dwork = to_delayed_work(work);
 	struct sc6607 *chip = container_of(dwork, struct sc6607, init_status_work);
-
-	if (!chip)
-		return;
 
 	ret = sc6607_read_byte(chip, SC6607_REG_HK_INT_STAT, &val);
 	if (!ret)
@@ -3673,9 +3779,6 @@ static void sc6607_init_status_check_work(struct work_struct *work)
 {
 	struct delayed_work *dwork = to_delayed_work(work);
 	struct sc6607 *chip = container_of(dwork, struct sc6607, init_status_check_work);
-
-	if (!chip)
-		return;
 
 	sc6607_hk_irq_handle(chip);
 	return;
@@ -3718,7 +3821,7 @@ static s32 sc6607_thermistor_conver_temp(struct sc6607 *chip, s32 res, struct sc
 	return tap_value;
 }
 
-int sc6607_tsbus_tsbat_to_convert(struct sc6607 *chip, u64 adc_value, int adc_module)
+static int sc6607_tsbus_tsbat_to_convert(struct sc6607 *chip, u64 adc_value, int adc_module)
 {
 	static struct sc6607_ntc_temp ntc_param = {0};
 
@@ -3755,7 +3858,7 @@ static int sc6607_get_tsbus(struct sc6607 *chip)
 	if (!chip)
 		return -EINVAL;
 
-	if (oplus_chg_get_vooc_charging()) {
+	if (chip->voocphy && oplus_chg_get_fastchg_commu_ing()) {
 		chg_info("svooc in communication\n");
 		return sc6607_tsbus_tsbat_to_convert(chip, chip->voocphy->cp_tsbus, SC6607_ADC_TSBUS);
 	}
@@ -3809,7 +3912,7 @@ static int sc6607_get_tsbat(struct sc6607 *chip)
 	if (!chip)
 		return -EINVAL;
 
-	if (oplus_chg_get_vooc_charging()) {
+	if (chip->voocphy && oplus_chg_get_fastchg_commu_ing()) {
 		chg_info("svooc in communication\n");
 		return sc6607_tsbus_tsbat_to_convert(chip, chip->voocphy->cp_tsbat, SC6607_ADC_TSBAT);
 	}
@@ -3874,7 +3977,6 @@ static int sc6607_smt_test(struct oplus_chg_ic_dev *ic_dev, char buf[], int len)
 static int sc6607_input_present(struct oplus_chg_ic_dev *ic_dev, bool *present)
 {
 	int rc = 0;
-	u8 val;
 	struct sc6607 *chip;
 
 	if (ic_dev == NULL) {
@@ -3883,17 +3985,7 @@ static int sc6607_input_present(struct oplus_chg_ic_dev *ic_dev, bool *present)
 	}
 	chip = oplus_chg_ic_get_drvdata(ic_dev);
 
-	rc = sc6607_read_byte(chip, SC6607_REG_HK_INT_STAT, &val);
-	if (rc) {
-		chg_err("read hk int stat reg failed\n");
-		return -EINVAL;
-	}
-
-	*present = (!!(val & SC6607_HK_VAC_PRESENT_MASK)) && (!!(val & SC6607_HK_VBUS_PRESENT_MASK));
-	if (chip->camera_on) {
-		chg_info("camera_on\n");
-		*present = true;
-	}
+	*present = chip->power_good;
 
 	return rc;
 }
@@ -3972,7 +4064,7 @@ static int sc6607_set_icl(struct oplus_chg_ic_dev *ic_dev, bool vooc_mode, bool 
 	chip = oplus_chg_ic_get_drvdata(ic_dev);
 
 	if (step)
-		rc = oplus_sc6607_set_input_current_limit(chip, icl_ma);
+		rc = oplus_sc6607_set_aicr(chip, icl_ma);
 	else
 		rc = sc6607_set_input_current_limit(chip, icl_ma);
 	return rc;
@@ -4004,6 +4096,12 @@ static int sc6607_set_fv(struct oplus_chg_ic_dev *ic_dev, int fv_mv)
 		chg_err("ic_dev is NULL");
 		return -ENODEV;
 	}
+
+	if (fv_mv <= 0) {
+		chg_err("invalid value ignore");
+		return 0;
+	}
+
 	chip = oplus_chg_ic_get_drvdata(ic_dev);
 	return sc6607_set_chargevolt(chip, fv_mv);
 }
@@ -4274,9 +4372,6 @@ static void sc6607_qc_vol_convert(struct work_struct *work)
 	struct delayed_work *dwork = to_delayed_work(work);
 	struct sc6607 *chip = container_of(dwork, struct sc6607, qc_vol_convert_work);
 
-	if (!chip)
-		return;
-
 	if (!chip->pdqc_setup_5v) {
 		if (oplus_sc6607_get_vbus(chip) < SC6607_5V_THRES_MV) {
 			sc6607_detect_init(chip);
@@ -4406,10 +4501,14 @@ static int sc6607_get_usb_btb_temp(struct oplus_chg_ic_dev *ic_dev, int *usb_btb
 			temp = temp / UNIT_TRANS_1000;
 			*usb_btb_temp = temp;
 		}
-	} else if (chip->sc6607_switch_ntc) {
-		*usb_btb_temp = sc6607_get_tsbat(chip) / UNIT_TRANS_1000;
 	} else {
-		*usb_btb_temp = sc6607_get_tsbus(chip);
+		if (chip->sc6607_switch_ntc) {
+			*usb_btb_temp = sc6607_get_tsbat(chip);
+		} else {
+			*usb_btb_temp = sc6607_get_tsbus(chip);
+		}
+		if (chip->platform_data->ntc_suport_1000k)
+			*usb_btb_temp = *usb_btb_temp / UNIT_TRANS_1000;
 	}
 	return 0;
 }
@@ -4434,10 +4533,15 @@ static int sc6607_get_batt_btb_temp(struct oplus_chg_ic_dev *ic_dev, int *batt_b
 			temp = temp / UNIT_TRANS_1000;
 			*batt_btb_temp = temp;
 		}
-	} else if (chip->sc6607_switch_ntc)
-		*batt_btb_temp = sc6607_get_tsbus(chip) / UNIT_TRANS_1000;
-	else
-		*batt_btb_temp = sc6607_get_tsbat(chip);
+	} else {
+		if (chip->sc6607_switch_ntc)
+			*batt_btb_temp = sc6607_get_tsbus(chip);
+		else
+			*batt_btb_temp = sc6607_get_tsbat(chip);
+
+		if (chip->platform_data->ntc_suport_1000k)
+			*batt_btb_temp = *batt_btb_temp / UNIT_TRANS_1000;
+	}
 	return 0;
 }
 
@@ -4445,6 +4549,7 @@ static int sc6607_set_aicl_point(struct oplus_chg_ic_dev *ic_dev, int vbatt)
 {
 	bool present = false;
 	int chg_vol = 0;
+	int chg_type = 0;
 	int charger_type;
 	int rc = 0;
 	struct sc6607 *chip;
@@ -4456,7 +4561,9 @@ static int sc6607_set_aicl_point(struct oplus_chg_ic_dev *ic_dev, int vbatt)
 	chip = oplus_chg_ic_get_drvdata(ic_dev);
 
 	chg_vol = sc6607_adc_read_vbus_volt(chip);
-	if (chg_vol > SC6607_9V_THRES1_MV) {
+	chg_type = oplus_wired_get_chg_type();
+	if (chg_vol > SC6607_9V_THRES1_MV &&
+	    (chg_type == OPLUS_CHG_USB_TYPE_PD || chg_type == OPLUS_CHG_USB_TYPE_QC2)) {
 		if (oplus_gauge_get_batt_num() == 1)
 			chip->hw_aicl_point = SC6607_AICL_POINT_VOL_9V;
 		else
@@ -4500,15 +4607,16 @@ static int sc6607_hardware_init(struct oplus_chg_ic_dev *ic_dev)
 			sc6607_disable_charger(chip);
 			oplus_sc6607_charger_suspend(chip);
 		} else {
-			oplus_sc6607_charger_unsuspend(chip);
+			if (!oplus_chg_get_cp_enable(chip)) {
+				oplus_sc6607_charger_unsuspend(chip);
+			}
 			sc6607_enable_charger(chip);
 		}
 
 		if (atomic_read(&chip->charger_suspended))
 			chg_info("ignore set current=500mA\n");
 		else {
-			sc6607_set_input_current_limit(chip, SC6607_DEFAULT_MIN_IBUS_100MA);
-			chip->charger_current_pre = SC6607_DEFAULT_MIN_IBUS_100MA;
+			sc6607_set_input_current_limit(chip, SC6607_DEFAULT_IBUS_MA);
 		}
 	}
 
@@ -4544,6 +4652,71 @@ static int sc6607_get_usb_aicl_enhance(struct oplus_chg_ic_dev *ic_dev, bool *en
 	}
 	chip = oplus_chg_ic_get_drvdata(ic_dev);
 	*enable = chip->usb_aicl_enhance;
+
+	return 0;
+}
+
+static int sc6607_chg_set_flash_mode(struct oplus_chg_ic_dev *ic_dev, bool flash_mode)
+{
+	int ret = 0;
+	struct sc6607 *chip;
+
+	if (ic_dev == NULL) {
+		chg_err("oplus_chg_ic_dev is NULL");
+		return -ENODEV;
+	}
+	chip = oplus_chg_ic_get_drvdata(ic_dev);
+
+	chg_info("set flash mode to %s\n", flash_mode ? "true" : "false");
+	if (flash_mode) {
+		ret = oplus_sc6607_request_otg_on(chip, BOOST_ON_CAMERA);
+	} else {
+		ret = oplus_sc6607_request_otg_off(chip, BOOST_ON_CAMERA);
+		msleep(FLASH_MODE_DELAY);
+	}
+	return ret;
+}
+
+static int sc6607_chg_set_pd_config(struct oplus_chg_ic_dev *ic_dev, u32 pdo)
+{
+	struct sc6607 *chip;
+	int vol_mv;
+
+	if (ic_dev == NULL) {
+		chg_err("ic_dev is NULL");
+		return -ENODEV;
+	}
+	chip = oplus_chg_ic_get_drvdata(ic_dev);
+
+	switch (PD_SRC_PDO_TYPE(pdo)) {
+	case PD_SRC_PDO_TYPE_FIXED:
+		vol_mv = PD_SRC_PDO_FIXED_VOLTAGE(pdo) * 50;
+		chip->pd_chg_volt = vol_mv;
+		chg_info("pd_chg_volt=%d\n", chip->pd_chg_volt);
+		break;
+	default:
+		chg_err("Unsupported pdo type(=%d)\n", PD_SRC_PDO_TYPE(pdo));
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+static int sc6607_chg_set_usbtemp_dischg_enable(struct oplus_chg_ic_dev *ic_dev, bool en)
+{
+	struct sc6607 *chip;
+	int rc = 0;
+
+	if (ic_dev == NULL) {
+		chg_err("ic_dev is NULL");
+		return -ENODEV;
+	}
+	chip = oplus_chg_ic_get_drvdata(ic_dev);
+
+	rc = sc6607_field_write(chip, F_ACDRV_EN, !en);
+	if (rc < 0)
+		 chg_err("failed to write F_PERFORMANCE_EN, rc = %d\n", rc);
+	chg_info("set_usbtemp_dischg_enable=%d\n", en);
 
 	return 0;
 }
@@ -4660,6 +4833,15 @@ static void *sc6607_get_func(struct oplus_chg_ic_dev *ic_dev, enum oplus_chg_ic_
 	case OPLUS_IC_FUNC_BUCK_GET_USB_AICL_ENHANCE:
 		func = OPLUS_CHG_IC_FUNC_CHECK(OPLUS_IC_FUNC_BUCK_GET_USB_AICL_ENHANCE, sc6607_get_usb_aicl_enhance);
 		break;
+	case OPLUS_IC_FUNC_BUCK_SET_FLASH_MODE:
+		func = OPLUS_CHG_IC_FUNC_CHECK(OPLUS_IC_FUNC_BUCK_SET_FLASH_MODE, sc6607_chg_set_flash_mode);
+		break;
+	case OPLUS_IC_FUNC_BUCK_SET_PD_CONFIG:
+		func = OPLUS_CHG_IC_FUNC_CHECK(OPLUS_IC_FUNC_BUCK_SET_PD_CONFIG, sc6607_chg_set_pd_config);
+		break;
+	case OPLUS_IC_FUNC_SET_USB_DISCHG_ENABLE:
+		func = OPLUS_CHG_IC_FUNC_CHECK(OPLUS_IC_FUNC_SET_USB_DISCHG_ENABLE, sc6607_chg_set_usbtemp_dischg_enable);
+		break;
 	default:
 		chg_err("this func(=%d) is not supported\n", func_id);
 		func = NULL;
@@ -4762,6 +4944,56 @@ static int sc6607_irq_register(struct sc6607 *chip)
 	ret = set_cpus_allowed_ptr(desc->action->thread, &current_mask);
 
 	return 0;
+}
+
+static void sc6607_flash_mode_checkout_work(struct work_struct *work)
+{
+	struct delayed_work *dwork = to_delayed_work(work);
+	struct sc6607 *chip = container_of(dwork, struct sc6607, flash_mode_checkout_work);
+
+	chg_info("\n");
+	oplus_chg_ic_virq_trigger(chip->ic_dev, OPLUS_IC_VIRQ_PLUGIN);
+	return;
+}
+
+static void sc6607_comm_subs_callback(struct mms_subscribe *subs, enum mms_msg_type type, u32 id, bool sync)
+{
+	struct sc6607 *chip = subs->priv_data;
+	union mms_msg_data data = { 0 };
+
+	switch (type) {
+	case MSG_TYPE_ITEM:
+		switch (id) {
+		case COMM_ITEM_FLASH_MODE:
+			oplus_mms_get_item_data(chip->comm_topic, COMM_ITEM_FLASH_MODE, &data, false);
+			chip->camera_on = data.intval;
+			chg_info("set flash mode to %s\n", chip->camera_on ? "true" : "false");
+			if (chip->camera_on) {
+				cancel_delayed_work_sync(&chip->flash_mode_checkout_work);
+				schedule_delayed_work(&chip->flash_mode_checkout_work,
+									msecs_to_jiffies(FLASH_MODE_CHECKOUT_DELAY));
+			}
+			break;
+		default:
+			break;
+		}
+		break;
+	default:
+		break;
+	}
+	return;
+}
+
+static void sc6607_subscribe_comm_topic(struct oplus_mms *topic, void *prv_data)
+{
+	struct sc6607 *chip = prv_data;
+
+	chip->comm_topic = topic;
+	chip->comm_subs = oplus_mms_subscribe(chip->comm_topic, chip, sc6607_comm_subs_callback, chip->ic_dev->manu_name);
+	if (IS_ERR_OR_NULL(chip->comm_subs)) {
+		chg_err("subscribe comm topic error, rc=%ld\n", PTR_ERR(chip->comm_subs));
+		return;
+	}
 }
 
 #ifdef CONFIG_OPLUS_CHARGER_MTK
@@ -4878,9 +5110,6 @@ static void sc6607_get_voocphy_info_work(struct work_struct *work)
 	struct sc6607 *chip = container_of(dwork, struct sc6607, get_voocphy_info_work);
 	struct i2c_adapter *adap;
 
-	if (!chip)
-		return;
-
 	adap = chip->client->adapter;
 	device_for_each_child(&adap->dev, chip, find_voocphy_i2c_clients);
 	chip->found_cp_client_count++;
@@ -4890,6 +5119,7 @@ static void sc6607_get_voocphy_info_work(struct work_struct *work)
 
 static int pd_tcp_notifier_call(struct notifier_block *nb, unsigned long event, void *data)
 {
+	int i;
 	struct tcp_notify *noti = data;
 	struct sc6607 *chip = container_of(nb, struct sc6607, pd_nb);
 
@@ -4899,6 +5129,50 @@ static int pd_tcp_notifier_call(struct notifier_block *nb, unsigned long event, 
 		if (noti->swap_state.new_role == PD_ROLE_SINK)
 			chip->pr_swap = true;
 		break;
+
+	case TCP_NOTIFY_SINK_VBUS:
+		chg_info("pd type:%d. sink vbus %dmV %dmA type(0x%02X)\n",
+		         chip->pd_type, noti->vbus_state.mv, noti->vbus_state.ma, noti->vbus_state.type);
+		if (oplus_chg_get_common_charge_icl_support_flags() &&
+		    chip->pd_type == PD_CONNECT_PE_READY_SNK_APDO &&
+		    noti->vbus_state.type == TCP_VBUS_CTRL_PD_STANDBY &&
+		    noti->vbus_state.ma < SINK_SUSPEND_CURRENT) {
+			cancel_delayed_work_sync(&chip->charger_suspend_recovery_work);
+			oplus_chg_suspend_charger(true, TCPC_IBUS_DRAW_VOTER);
+			schedule_delayed_work(&chip->charger_suspend_recovery_work,
+			                      msecs_to_jiffies(SUSPEND_RECOVERY_DELAY_MS));
+		}
+		break;
+
+	case TCP_NOTIFY_PD_SOURCECAP_DONE:
+		chg_info("PD_SOURCECAP_DONE\n");
+		chip->cap_nr = (int)noti->caps_msg.caps->nr;
+		for (i = 0; i < chip->cap_nr; i++) {
+			chip->pdo[i].pdo_data = (u32)noti->caps_msg.caps->pdos[i];
+			chg_info("SourceCap[%d]: %08X\n", i + 1, chip->pdo[i].pdo_data);
+		}
+		if (oplus_chg_get_common_charge_icl_support_flags())
+			schedule_delayed_work(&chip->sourcecap_done_work, 0);
+		break;
+
+	case TCP_NOTIFY_PD_STATE:
+		switch (noti->pd_state.connected) {
+		case PD_CONNECT_NONE:
+			chip->pd_type = PD_CONNECT_NONE;
+			oplus_chg_suspend_charger(false, PD_PDO_ICL_VOTER);
+			for (i = 0; i < chip->cap_nr; i++)
+				chip->pdo[i].pdo_data = 0;
+			chip->pd_chg_volt = VBUS_5V;
+			chg_info("PD Notify Detach\n");
+			break;
+
+		case PD_CONNECT_PE_READY_SNK_APDO:
+			chip->pd_type = PD_CONNECT_PE_READY_SNK_APDO;
+			chg_info("PD Notify APDO Ready\n");
+			break;
+		}
+		break;
+
 	default:
 		break;
 	}
@@ -4990,18 +5264,15 @@ static int sc6607_buck_probe(struct i2c_client *client, const struct i2c_device_
 	chip->hvdcp_detach_time = 0;
 	chip->hvdcp_cfg_9v_done = false;
 	chip->hvdcp_exit_stat = HVDCP_EXIT_NORMAL;
-	chip->charger_current_pre = -1;
-	chip->aicr = SC6607_DEFAULT_MIN_IBUS_100MA;
-	chip->pd_curr_max = SC6607_PD_AICR_MAX_3000MA;
 	timer_setup(&chip->bc12_timeout, sc6607_bc12_timeout_func, 0);
 	sc6607_disable_hvdcp(chip);
 	INIT_DELAYED_WORK(&(chip->bc12.detect_work), sc6607_soft_bc12_work_func);
 	INIT_DELAYED_WORK(&chip->hw_bc12_detect_work, sc6607_hw_bc12_work_func);
 	INIT_DELAYED_WORK(&chip->init_status_work, sc6607_init_status_work);
 	INIT_DELAYED_WORK(&chip->init_status_check_work, sc6607_init_status_check_work);
-	INIT_DELAYED_WORK(&chip->sc6607_aicr_setting_work, sc6607_aicr_setting_work_callback);
 	INIT_DELAYED_WORK(&chip->qc_vol_convert_work, sc6607_qc_vol_convert);
 	INIT_DELAYED_WORK(&chip->get_voocphy_info_work, sc6607_get_voocphy_info_work);
+	INIT_DELAYED_WORK(&chip->flash_mode_checkout_work, sc6607_flash_mode_checkout_work);
 
 #ifdef CONFIG_OPLUS_CHARGER_MTK
 	ret = sc6607_chg_init_psy(chip);
@@ -5072,6 +5343,10 @@ static int sc6607_buck_probe(struct i2c_client *client, const struct i2c_device_
 		schedule_delayed_work(&chip->get_voocphy_info_work, msecs_to_jiffies(1000));
 
 	sc6607_track_check_buck_err(chip);
+	chip->pd_chg_volt = VBUS_5V;
+	INIT_DELAYED_WORK(&chip->sourcecap_done_work, oplus_sourcecap_done_work);
+	INIT_DELAYED_WORK(&chip->charger_suspend_recovery_work, oplus_charger_suspend_recovery_work);
+	oplus_mms_wait_topic("common", sc6607_subscribe_comm_topic, chip);
 	chg_info("end!\n");
 	return 0;
 
@@ -5164,6 +5439,8 @@ static int sc6607_buck_remove(struct i2c_client *client)
 		if (chip->chg_dev)
 			charger_device_unregister(chip->chg_dev);
 #endif
+		if (!IS_ERR_OR_NULL(chip->comm_subs))
+			oplus_mms_unsubscribe(chip->comm_subs);
 		if (!gpio_is_valid(chip->irq_gpio))
 			gpio_free(chip->irq_gpio);
 		if (chip->irq)

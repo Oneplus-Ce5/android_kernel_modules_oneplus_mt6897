@@ -582,6 +582,7 @@ int sia91xx_component_probe(struct snd_soc_component *component)
 	struct snd_soc_dapm_context *dapm;
 	unsigned int num_dapm_widgets = ARRAY_SIZE(sia91xx_dapm_widgets_common);
 	sipa_dev_t *si_pa = snd_soc_component_get_drvdata(component);
+	int ret = 0;
 
 	dapm = snd_soc_component_get_dapm(component);
 
@@ -607,10 +608,17 @@ int sia91xx_component_probe(struct snd_soc_component *component)
 					NULL,
 					0);
 
-	snd_soc_dapm_new_controls(dapm, widgets,
+	ret = snd_soc_dapm_new_controls(dapm, widgets,
 					ARRAY_SIZE(sia91xx_dapm_widgets_common));
-	snd_soc_dapm_add_routes(dapm, sia91xx_dapm_routes_common,
+	if (ret < 0) {
+		pr_err("%s: failed to add controls\n", __func__);
+	}
+
+	ret = snd_soc_dapm_add_routes(dapm, sia91xx_dapm_routes_common,
 					ARRAY_SIZE(sia91xx_dapm_routes_common));
+	if (ret < 0) {
+		pr_err("%s: failed to add routes\n", __func__);
+	}
 
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
 /* 2024/07/08, Add for smartpa vbatlow err check. */

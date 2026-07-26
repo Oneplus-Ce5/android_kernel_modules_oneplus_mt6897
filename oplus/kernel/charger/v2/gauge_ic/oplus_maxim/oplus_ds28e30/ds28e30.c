@@ -979,6 +979,28 @@ bool get_sn_ds28e30(char *get_sn)
 	return true;
 }
 
+int get_batt_sn_ds28e30(char *batt_sn, int *sn_len)
+{
+	unsigned char flag;
+
+	if (batt_sn == NULL || sn_len == NULL) {
+		chg_err("batt_sn or sn_len is null");
+		return false;
+	}
+
+	if (pagedata_read_status[PG_USER_EEPROM_0] == false) {
+		flag = ds28e30_cmd_read_memory(PG_USER_EEPROM_0, pagedata[PG_USER_EEPROM_0]);   /* read sn/page 0 data from the given PageNumber 0 */
+		if (flag != true) {
+			chg_err("read sn/page 0 failed\n");
+			return false;
+		}
+		pagedata_read_status[PG_USER_EEPROM_0] = true;
+	}
+	memmove(batt_sn, pagedata[PG_USER_EEPROM_0], MAXIM_BATT_SN_LEN);
+	*sn_len = MAXIM_BATT_SN_LEN;
+	return true;
+}
+
 /*
  Authenticate both device certificate and digital signautre
  @param[in] PageNumber

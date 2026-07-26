@@ -32,7 +32,7 @@
 #define POINT_DATA_CHECKSUM_LEN 65
 #define NVT_TOUCH_ESD_CHECK_PERIOD (2000)
 #define NVT_ID_BYTE_MAX 6
-#define POINT_DATA_LEN 120
+#define POINT_DATA_LEN 296    /* coord 120bytes + dummy 136bytes (aligned 256byes) + edge reject 40bytes */
 #define SIZE_4KB 4096
 #define FLASH_SECTOR_SIZE SIZE_4KB
 /*#define FW_BIN_VER_OFFSET (fw_need_write_size - SIZE_4KB)*/
@@ -65,6 +65,7 @@
 #define DOUSWIP_DETECT                  34
 #define PEN_DETECT                      25
 
+#define EVENTBUFFER_INJECT_WDT_RESET     0x24       /*inject watchdog reset*/
 #define EVENTBUFFER_PWR_PLUG_IN          0x53
 #define EVENTBUFFER_PWR_PLUG_OUT         0x51
 #define EVENTBUFFER_HOPPING_POLLING_ON   0x73
@@ -103,6 +104,10 @@
 #define EVENTBUFFER_EXT_PEN_VIBRATOR_ON           0x16
 #define EVENTBUFFER_EXT_PEN_VIBRATOR_OFF          0x17
 #define EVENTBUFFER_EXT_PEN_MODE_5TH_ON           0x18       /*notify maxeye-3ND pencil connected*/
+#define EVENTBUFFER_EXT_PEN_MODE_6TH_ON           0x19       /*notify maxeye-4ND pencil connected*/
+#define EVENTBUFFER_EXT_PEN_JITTER_LEVEL          0x25
+#define EVENTBUFFER_EXT_NOTIFY_KEYBOARD_OPEN      0x26       /*notify keyboard open event during screenOn*/
+#define EVENTBUFFER_EXT_REALTIME_DIFF_RECORD      0x28
 #define PEN_CTL_FEEDBACK                          0xffff
 
 #define NVT_TOUCH_FW_DEBUG_INFO (1)
@@ -153,6 +158,18 @@
 
 /* define for fw event buffer protocol */
 #define NVT_EVENTBUF_PROT_HIGH_RESO 0xF1
+
+/* define for Game Hot Zone */
+#define TENCENT_TMGP           10
+#define TENCENT_TMGP_MAP       4
+#define PHYSICAL_ORIGIN_LEFT   0
+#define PHYSICAL_ORIGIN_RIGHT  1
+#define MAX_CMD_LEN            9
+#define GAME_AIUNIT_CMD        0xBD
+
+/* Realtime Diff Data Record */
+#define NVT_REALTIME_DIFF_DATA_ADDR    0x134DA0
+#define NVT_REALTIME_FRAME_COUNT_SIZE  4
 
 typedef enum {
 	NVT_RAWDATA,    /*raw data       */
@@ -438,6 +455,14 @@ struct chip_data_nt36536 {
 	struct monitor_data *monitor_data;
 	ktime_t start;
 	ktime_t end;
+
+	/*Realtime Diff Data Record*/
+	bool tp_data_record_support;
+	bool differ_print_every_frame;
+	uint32_t frame_cnt;
+	uint32_t last_frame_cnt;
+	int32_t realtime_diff_size; /* tx * rx + 4bytes frame_cnt */
+	int8_t *realtime_diff_data;
 };
 
 #endif /*NVT_H_NT36536_NOFLASH*/

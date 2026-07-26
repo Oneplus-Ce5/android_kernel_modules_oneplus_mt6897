@@ -23,6 +23,7 @@ do { \
 #define preempt_enable_no_resched() sched_preempt_enable_no_resched()
 
 #include <../kernel/oplus_cpu/sched/sched_assist/sa_common.h>
+#include <../kernel/oplus_cpu/sched/sched_assist/sa_group.h>
 
 #include "locking_main.h"
 
@@ -167,6 +168,15 @@ static bool boost_holder(struct task_struct *holder, struct task_struct *waiter)
 	if (unlikely(!locking_opt_enable(LK_FUTEX_ENABLE)))
 		return false;
 
+	/* when runing to "retry" in futex_wait, we don't need to boost holder again.
+	 */
+	if (ots->lkinfo.ux_contrib) {
+		cond_trace_printk(locking_opt_debug(LK_DEBUG_FTRACE),
+			"retry path futex holder comm=%-12s pid=%d tgid=%d ux_state=%d\n",
+			holder->comm, holder->pid, holder->tgid,
+			oplus_get_ux_state(holder));
+		return true;
+	}
 	/*
 	 * If current(ux thread) upgrade it's holder to inherit ux successfully,
 	 * mark ux_contrib as true(Ya, we have contributed an inherit ux thread).
@@ -278,25 +288,18 @@ extern int thread_info_ctrl;
 
 static int get_lock_stats_grp_idx(struct task_struct *task)
 {
-	struct cgroup_subsys_state *css;
 	int ret = U_GRP_OTHER;
 
-	rcu_read_lock();
-	css = task_css(task, cpu_cgrp_id);
-
-	if (!css) {
-		ret = U_GRP_OTHER;
-	} else if (css->id == CGROUP_TOP_APP) {
+	if (ta_task(task)) {
 		ret = U_GRP_TOP_APP;
-	} else if (css->id == CGROUP_FOREGROUND) {
+	} else if (fg_task(task)) {
 		ret = U_GRP_FRONDGROUD;
-	} else if (css->id == CGROUP_BACKGROUND) {
+	} else if (bg_task(task)) {
 		ret = U_GRP_BACKGROUND;
 	} else {
 		ret = U_GRP_OTHER;
 	}
 
-	rcu_read_unlock();
 	return ret;
 }
 

@@ -1173,6 +1173,10 @@ struct WIFI_VAR {
 	uint32_t fgDisRoaming;		/* 0:enable roaming 1:disable */
 	uint8_t  fgDisGTKCipherCheck;
 	uint8_t  fgDisSecurityCheck;
+	uint8_t  ucAllowBtmReqMode;
+	#ifdef OPLUS_WLAN_BUG_STABILITY
+	uint8_t  ucRelaxBtmLimit;
+	#endif /* OPLUS_WLAN_BUG_STABILITY */
 	uint32_t u4RejectBtmReqReason;
 	uint32_t fgRoamByBTO;
 	uint32_t fgDisDriverRoaming;
@@ -1188,6 +1192,10 @@ struct WIFI_VAR {
 
 	uint32_t u4PerfMonUpdatePeriod;
 	uint32_t u4PerfMonTpTh[PERF_MON_TP_MAX_THRESHOLD];
+#if CFG_SUPPORT_RX_NAPI
+	uint32_t u4NapiScheduleTimeout;
+	u_int8_t fgNapiScheduleAeeEn;
+#endif
 #if CFG_NAPI_DELAY
 	uint32_t u4NapiDelayTputTh;
 	uint32_t u4NapiDelayCntTh;
@@ -1438,6 +1446,7 @@ struct WIFI_VAR {
 #endif /* CFG_SUPPORT_DHCP_RESET_BA_WINDOW */
 	uint32_t u4MultiStaPrimaryQuoteTime;
 	uint32_t u4MultiStaSecondaryQuoteTime;
+	u_int8_t fgRoamingReport;
 #if (CFG_EXT_ROAMING == 1)
 	uint8_t ucRCMinRoamDetla;
 	uint8_t ucRCDelta;

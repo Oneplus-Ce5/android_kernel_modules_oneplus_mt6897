@@ -3712,6 +3712,10 @@ static int kbase_pm_do_reset(struct kbase_device *kbdev)
 	unsigned long irq_flags = 0;
 #endif /* CONFIG_MALI_MTK_POWER_RESET */
 #endif /* CONFIG_MTK_GPUFREQ_V2 */
+#if IS_ENABLED(CONFIG_MALI_MTK_DEBUG)
+	int i;
+	unsigned int irq;
+#endif /* CONFIG_MALI_MTK_DEBUG */
 
 	KBASE_KTRACE_ADD(kbdev, CORE_GPU_SOFT_RESET, NULL, 0);
 
@@ -3836,6 +3840,13 @@ static int kbase_pm_do_reset(struct kbase_device *kbdev)
 		mtk_common_debug(MTK_COMMON_DBG_DUMP_PM_STATUS, -1, MTK_DBG_HOOK_PM_RESET_FAIL);
 		mtk_common_debug(MTK_COMMON_DBG_DUMP_INFRA_STATUS, -1, MTK_DBG_HOOK_PM_RESET_FAIL);
 		mtk_common_debug(MTK_COMMON_DBG_DUMP_GIC_STATUS, -1, MTK_DBG_HOOK_RESET_FAIL);
+		/* dump gic information */
+		for (i = 0; i < 3; i++) {
+				// 0: GPU, 1: MMU, 2: JOB
+				irq = irq_of_parse_and_map(kbdev->dev->of_node, i);
+				if (irq)
+					mt_irq_dump_status(irq);
+		}
 #endif /* CONFIG_MALI_MTK_DEBUG */
 		/* If interrupts aren't working we can't continue. */
 		destroy_hrtimer_on_stack(&rtdata.timer);

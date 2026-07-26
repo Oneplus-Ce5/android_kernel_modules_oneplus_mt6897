@@ -481,7 +481,8 @@ int gps_mcudl_plat_mcu_close(void)
 		is_okay = gps_mcu_hif_send(GPS_MCU_HIF_CH_DMALESS_MGMT, "\x02", 1);
 		MDL_LOGW("write cmd2, is_ok=%d", is_okay);
 		if (is_okay) {
-			is_okay = gps_mcudl_mgmt_cmd_wait_ack(GPS_MCUDL_CMD_OFL_DEINIT, 100);
+			is_okay = gps_mcudl_mgmt_cmd_wait_ack(GPS_MCUDL_CMD_OFL_DEINIT, 200);
+			gps_dl_hw_dump_host_csr_gps_info(false);
 			MDL_LOGW("write cmd2, wait_ok=%d", is_okay);
 		}
 

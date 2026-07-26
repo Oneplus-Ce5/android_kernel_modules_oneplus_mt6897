@@ -70,6 +70,11 @@ enum oplus_ofp_longrui_aod_mode {					/* system setting */
 #define AC178_GAMMA_COMPENSATION_REG_INDEX6 5
 #define AC178_GAMMA_COMPENSATION_READ_LENGTH 2
 
+#define AE174_ELVSS_READ_RETRY_MAX 5
+#define AE174_ELVSS_READ_LENGTH 1
+#define AE174_ELVSS_READ_REG 0xB5
+#define AC178_ELVSS_REG_INDEX 0
+
 /* remember to initialize params */
 struct oplus_ofp_params {
 	unsigned int fp_type;							/*
@@ -174,6 +179,7 @@ bool oplus_ofp_video_mode_aod_fod_is_enabled(void);
 bool oplus_ofp_video_mode_30hz_aod_is_enabled(void);
 bool oplus_ofp_local_hbm_is_enabled(void);
 bool oplus_ofp_a_mirror_to_the_end_aod_mode_is_enabled(void);
+bool oplus_ofp_full_screen_aod_mode_is_enabled(void);
 int oplus_ofp_get_hbm_enable(void);
 bool oplus_ofp_get_aod_state(void);
 int oplus_ofp_set_aod_state(bool aod_state);
@@ -195,6 +201,7 @@ enum hrtimer_restart oplus_ofp_notify_uiready_timer_handler(struct hrtimer *time
 int oplus_ofp_notify_uiready(void *mtk_drm_crtc);
 int oplus_ofp_lhbm_pressed_icon_grayscale_update(void *para_list, unsigned int bl_level);
 bool oplus_ofp_backlight_filter(void *drm_crtc, void *cmdq_pkt, unsigned int bl_level);
+int oplus_ofp_lhbm_setbacklight(void *dsi);
 
 /* -------------------- aod -------------------- */
 int oplus_ofp_video_mode_aod_handle(void *drm_crtc, void *mtk_panel_ext, void *drm_panel, void *mtk_dsi, void *dcs_write_gce, void *cmdq_handle);

@@ -99,6 +99,14 @@
 #define SCHED_ASSIST_UX_PRIORITY_MASK	(0xFF000000)
 #define SCHED_ASSIST_UX_PRIORITY_SHIFT	24
 
+#define SCHED_QOS_LATENCY_MAGIC_MASK	(0xF00000000)
+#define SCHED_QOS_LATENCY_MAGIC_SHIFT	32
+#define SCHED_QOS_LATENCY_MAGIC	3
+
+#define SCHED_PIDQOS_ACTIVE_MAGIC_MASK	(0x1000000)
+#define SCHED_PIDQOS_ACTIVE_MAGIC_SHIFT	24
+#define SCHED_PIDQOS_ACTIVE_MAGIC	1
+
 /* Priority sorting of UX type tasks set by UAD, the value may change. record
 #define UX_PRIORITY_MEDIUM		0x03000000
 #define UX_PRIORITY_HIGH		0x06000000
@@ -109,10 +117,8 @@ UX_PRIORITY_PROTECT: Lowest priority protected ux type
 #define UX_PRIORITY_TOP_APP		0x0A000000
 
 #define UX_PRIORITY_AUDIO		0x0A000000
-#if IS_ENABLED(CONFIG_OPLUS_FEATURE_PIPELINE)
 #define UX_PRIORITY_PIPELINE_UI 0x06000000
 #define UX_PRIORITY_PIPELINE    0x05000000
-#endif
 
 /* define for sched assist scene type, keep same as the define in java file */
 #define SA_SCENE_OPT_CLEAR			(0)
@@ -139,6 +145,7 @@ extern pid_t save_audio_tgid;
 extern pid_t save_top_app_tgid;
 extern unsigned int top_app_type;
 extern int global_lowend_plat_opt;
+extern bool global_less_prime_cpu_arch;
 
 #ifdef CONFIG_OPLUS_SCHED_HALT_MASK_PRT
 /* This must be the same as the definition of pause_type in walt_halt.c */
@@ -203,7 +210,9 @@ enum IM_FLAG_TYPE {
 	IM_FLAG_AUDIO_CAMERA_HAL, /* audio mode disable camera hal ux */
 	IM_FLAG_AFFINITY_THREAD,
 	IM_FLAG_TPD_SET_CPU_AFFINITY = 16,
-	IM_FLAG_COMPRESS_THREAD, /* compress thread skips locking protect */
+	IM_FLAG_COMPRESS_THREAD = 17, /* compress thread skips locking protect */
+	IM_FLAG_RENDER_THREAD = 18,
+	IM_FLAG_CAMERAHAL_THREAD = 20,
 	MAX_IM_FLAG_TYPE,
 };
 
@@ -265,6 +274,7 @@ struct oplus_rq {
 extern int global_debug_enabled;
 extern int global_sched_assist_enabled;
 extern int global_sched_assist_scene;
+extern int global_sched_disable_camera_ux;
 
 struct rq;
 
@@ -580,6 +590,8 @@ static inline void init_task_ux_info(struct task_struct *t)
 	ots->vruntime = 0;
 	ots->preset_vruntime = 0;
 	ots->cfs_delta = -1;
+	ots->tick_hit_count = 0;
+	ots->start_jiffies = 0;
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_ABNORMAL_FLAG)
 	ots->abnormal_flag = 0;
 #endif
@@ -628,6 +640,10 @@ static inline void init_task_ux_info(struct task_struct *t)
 #if IS_ENABLED(CONFIG_ARM64_AMU_EXTN) && IS_ENABLED(CONFIG_OPLUS_FEATURE_CPU_JANKINFO)
 	ots->amu_cycle = 0;
 	ots->amu_instruct = 0;
+#endif
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_QOS_SCHED)
+	ots->qos_level = -1;
+	ots->qos_recover_prio = -2;
 #endif
 };
 
@@ -688,7 +704,6 @@ bool is_min_cluster(int cpu);
 bool is_max_cluster(int cpu);
 bool is_mid_cluster(int cpu);
 bool im_mali(const char *comm);
-bool is_top(struct task_struct *p);
 bool task_is_runnable(struct task_struct *task);
 
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_LOADBALANCE)
@@ -762,8 +777,12 @@ void set_im_flag_with_bit(int im_flag, struct task_struct *task);
 void android_vh_cgroup_set_task_handler(void *unused, int ret, struct task_struct *task);
 /* register vendor hook in kernel/signal.c  */
 void android_vh_exit_signal_handler(void *unused, struct task_struct *p);
+#if IS_ENABLED(CONFIG_OPLUS_SCHED_GROUP_OPT)
+void android_rvh_cpu_cgroup_online_handler(void *unused, struct cgroup_subsys_state *css);
+#endif
+void android_rvh_set_cpus_allowed_comm_handler(void *unused, struct task_struct *task, const struct cpumask *new_mask);
 void android_rvh_set_cpus_allowed_by_task_handler(void *unused, const struct cpumask *cpu_valid_mask, const struct cpumask *new_mask,
-												struct task_struct *p, unsigned int *dest_cpu);
+				struct task_struct *p, unsigned int *dest_cpu);
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_BAN_APP_SET_AFFINITY)
 void android_vh_sched_setaffinity_early_handler(void *unused, struct task_struct *task, const struct cpumask *new_mask, bool *skip);
 #endif

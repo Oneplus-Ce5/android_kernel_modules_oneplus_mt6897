@@ -93,6 +93,10 @@ struct panel_serial_number
 	char serial_number[PANEL_IOCTL_BUF_MAX];
 };
 
+struct panel_brightness_time {
+	char brightness_time[PANEL_IOCTL_BUF_MAX];
+};
+
 struct display_timing_info {
 	uint32_t h_active;
 	uint32_t v_active;
@@ -134,7 +138,7 @@ struct kernel_loglevel {
 
 /*oplus ioctl case start*/
 #define PANEL_COMMOND_BASE 0x00
-#define PANEL_COMMOND_MAX  0xBF
+#define PANEL_COMMOND_MAX  0xD1
 
 #define PANEL_IOCTL_SET_POWER                    PANEL_IOW(0x01, struct panel_vol_set)
 #define PANEL_IOCTL_GET_POWER                    PANEL_IOWR(0x02, struct panel_vol_get)
@@ -204,6 +208,7 @@ struct kernel_loglevel {
 #define PANEL_IOCTL_GET_DRE_STATUS               PANEL_IOWR(0x5C, unsigned int)
 #define PANEL_IOCTL_SET_DYNAMIC_TE               PANEL_IOWR(0x5D, unsigned int)
 #define PANEL_IOCTL_GET_DYNAMIC_TE               PANEL_IOWR(0x5E, unsigned int)
+#define PANEL_IOCTL_GET_IRIS_LOOP_STATUS         PANEL_IOWR(0x5F, unsigned int)
 #define PANEL_IOCTL_SET_PQ_TRIGGER               PANEL_IOW(0x62, unsigned int)
 #define PANEL_IOCTL_GET_PQ_TRIGGER               PANEL_IOWR(0x63, unsigned int)
 #define PANEL_IOCTL_SET_FP_TYPE                  PANEL_IOW(0x64, unsigned int)
@@ -218,6 +223,7 @@ struct kernel_loglevel {
 #define PANEL_IOCTL_GET_PWM_PULSE                PANEL_IOWR(0x73, unsigned int)
 #define PANEL_IOCTL_SET_LONGRUI_AOD              PANEL_IOW(0xBD, unsigned int)
 #define PANEL_IOCTL_GET_LONGRUI_AOD              PANEL_IOWR(0xBE, unsigned int)
+#define PANEL_IOCTL_GET_BRIGHTNESS_TIME          PANEL_IOWR(0xD0, struct panel_brightness_time)
 /*oplus ioctl case end*/
 void oplus_display_panel_exit(void);
 int oplus_display_panel_init(void);

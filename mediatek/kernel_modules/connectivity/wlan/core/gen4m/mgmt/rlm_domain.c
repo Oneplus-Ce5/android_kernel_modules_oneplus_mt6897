@@ -29,6 +29,13 @@
 #ifdef OPLUS_FEATURE_WIFI_POWER
 #include <soc/oplus/system/oplus_project.h>
 #endif /* OPLUS_FEATURE_WIFI_POWER */
+
+//#ifdef OPLUS_BUG_COMPATIBILITY
+//PSW.CN.WiFi.BASIC.HARDWARE.2014076, 2021/08/18
+//Add new region cfg implementation
+#include "oplus_rlm_domain.h"
+//#endif /* OPLUS_BUG_COMPATIBILITY */
+
 /*******************************************************************************
  *                              C O N S T A N T S
  *******************************************************************************
@@ -1376,6 +1383,145 @@ struct SUBBAND_CHANNEL g_rRlmSubBand[] = {
 };
 #endif
 
+//#ifdef OPLUS_BUG_COMPATIBILITY
+//PSW.CN.WiFi.BASIC.HARDWARE.2014076, 2021/08/18
+//Add new region cfg implementation
+struct DOMAIN_INFO_ENTRY *oplusGetActiveDomainInfo(struct ADAPTER *prAdapter)
+{
+    struct DOMAIN_INFO_ENTRY *prDomainInfo;
+    struct REG_INFO *prRegInfo;
+    uint16_t u2TargetCountryCode;
+    uint16_t i, j;
+    OPLUS_DOMAIN_INFO_ENTRY *arSupportedRegDomains = NULL;
+    arSupportedRegDomains = get_active_channel_cfg();
+
+    if (!arSupportedRegDomains) {
+        DBGLOG(RLM, INFO, "no oplus active domain cfg, use default one");
+        return NULL;
+    }
+    if (prAdapter->prDomainInfo)
+        return prAdapter->prDomainInfo;
+
+    prRegInfo = &prAdapter->prGlueInfo->rRegInfo;
+
+    /*
+     * Domain info can be specified by given idx of arSupportedRegDomains
+     * table, customized, or searched by country code,
+     * only one is set among these three methods in NVRAM.
+     */
+    if (prRegInfo->eRegChannelListMap == REG_CH_MAP_TBL_IDX &&
+        prRegInfo->ucRegChannelListIndex < arSupportedRegDomains->size) {
+        prDomainInfo = &arSupportedRegDomains->entry[prRegInfo->ucRegChannelListIndex];
+    } else if (prRegInfo->eRegChannelListMap == REG_CH_MAP_CUSTOMIZED) {
+    /* by customized */
+        prDomainInfo = &prRegInfo->rDomainInfo;
+    } else {
+    /* by country code */
+        u2TargetCountryCode = prAdapter->rWifiVar.u2CountryCode;
+    for (i = 0; i < arSupportedRegDomains->size; i++) {
+        prDomainInfo = &arSupportedRegDomains->entry[i];
+
+        if ((prDomainInfo->u4CountryNum &&
+             prDomainInfo->pu2CountryGroup) ||
+            prDomainInfo->u4CountryNum == 0) {
+            for (j = 0;j < prDomainInfo->u4CountryNum;j++) {
+                if (prDomainInfo->pu2CountryGroup[j] == u2TargetCountryCode)
+                    break;
+            }
+            if (j < prDomainInfo->u4CountryNum)
+                break;	/* Found */
+        }
+    }
+
+    /* If no matched country code,
+     * use the default regulatory domain
+     */
+    if (i >= arSupportedRegDomains->size) {
+        DBGLOG(RLM, INFO,
+               "No matched country code, use the default regulatory domain\n");
+        prDomainInfo = &arSupportedRegDomains->entry[arSupportedRegDomains->size - 1];
+    }
+    }
+
+    prAdapter->prDomainInfo = prDomainInfo;
+    return prDomainInfo;
+}
+
+int oplusSendPassiveDomainInfo(struct ADAPTER *prAdapter)
+{
+    struct DOMAIN_INFO_ENTRY *prDomainInfo;
+    struct CMD_SET_DOMAIN_INFO *prCmd;
+    struct DOMAIN_SUBBAND_INFO *prSubBand;
+    uint16_t u2TargetCountryCode;
+    uint8_t i, j;
+    OPLUS_DOMAIN_INFO_ENTRY *arSupportedRegDomains_Passive = NULL;
+    arSupportedRegDomains_Passive = get_passive_channel_cfg();
+    if (arSupportedRegDomains_Passive == NULL) {
+        DBGLOG(RLM, ERROR, "failed to get passive cfg");
+        return -1;
+    }
+    prCmd = cnmMemAlloc(prAdapter, RAM_TYPE_BUF,sizeof(struct CMD_SET_DOMAIN_INFO));
+    if (!prCmd) {
+        DBGLOG(RLM, ERROR, "Alloc cmd buffer failed\n");
+        return -1;
+    }
+    kalMemZero(prCmd, sizeof(struct CMD_SET_DOMAIN_INFO));
+
+    prCmd->u2CountryCode = prAdapter->rWifiVar.u2CountryCode;
+    prCmd->u2IsSetPassiveScan = 1;
+    prCmd->uc2G4Bandwidth = prAdapter->rWifiVar.uc2G4BandwidthMode;
+    prCmd->uc5GBandwidth = prAdapter->rWifiVar.uc5GBandwidthMode;
+    prCmd->aucReserved[0] = 0;
+    prCmd->aucReserved[1] = 0;
+
+    u2TargetCountryCode = prAdapter->rWifiVar.u2CountryCode;
+
+    for (i = 0; i < arSupportedRegDomains_Passive->size; i++) {
+        prDomainInfo = &arSupportedRegDomains_Passive->entry[i];
+
+        for (j = 0; j < prDomainInfo->u4CountryNum; j++) {
+            if (prDomainInfo->pu2CountryGroup[j] == u2TargetCountryCode)
+                break;
+        }
+        if (j < prDomainInfo->u4CountryNum)
+            break;/* Found */
+    }
+
+    if (i >= arSupportedRegDomains_Passive->size)
+        prDomainInfo = &arSupportedRegDomains_Passive->entry[arSupportedRegDomains_Passive->size - 1];
+
+    for (i = 0; i < MAX_SUBBAND_NUM; i++) {
+        prSubBand = &prDomainInfo->rSubBand[i];
+
+        prCmd->rSubBand[i].ucRegClass = prSubBand->ucRegClass;
+        prCmd->rSubBand[i].ucBand = prSubBand->ucBand;
+
+        if (prSubBand->ucBand != BAND_NULL && prSubBand->ucBand < BAND_NUM) {
+            prCmd->rSubBand[i].ucChannelSpan = prSubBand->ucChannelSpan;
+            prCmd->rSubBand[i].ucFirstChannelNum = prSubBand->ucFirstChannelNum;
+            prCmd->rSubBand[i].ucNumChannels = prSubBand->ucNumChannels;
+        }
+    }
+
+    /* Set passive scan channel info to chip */
+    wlanSendSetQueryCmd(prAdapter, /* prAdapter */
+        CMD_ID_SET_DOMAIN_INFO, /* ucCID */
+        TRUE,  /* fgSetQuery */
+        FALSE, /* fgNeedResp */
+        FALSE, /* fgIsOid */
+        NULL,  /* pfCmdDoneHandler */
+        NULL,  /* pfCmdTimeoutHandler */
+        sizeof(struct CMD_SET_DOMAIN_INFO), /* u4SetQueryInfoLen */
+        (uint8_t *) prCmd, /* pucInfoBuffer */
+        NULL,  /* pvSetQueryBuffer */
+        0      /* u4SetQueryBufferLen */
+        );
+
+    cnmMemFree(prAdapter, prCmd);
+    return 1;
+}
+//#endif
+
 /* group for countries that marked channel 36~64 as indoor channel */
 static const uint16_t g_u2IndoorType0[] = {
 	COUNTRY_CODE_GG, COUNTRY_CODE_GP, COUNTRY_CODE_GR, COUNTRY_CODE_GL,
@@ -1455,6 +1601,14 @@ struct oplus_country_pwr_limit g_oplusCountryPwrLimit[] = {
     {24750, sizeof(g_rRlmPowerLimitConfiguration_24750)/sizeof(g_rRlmPowerLimitConfiguration_24750[0]), g_rRlmPowerLimitConfiguration_24750},
     {24706, sizeof(g_rRlmPowerLimitConfiguration_24706)/sizeof(g_rRlmPowerLimitConfiguration_24706[0]), g_rRlmPowerLimitConfiguration_24706},
     {24780, sizeof(g_rRlmPowerLimitConfiguration_24780)/sizeof(g_rRlmPowerLimitConfiguration_24780[0]), g_rRlmPowerLimitConfiguration_24780},
+    {25664, sizeof(g_rRlmPowerLimitConfiguration_25664)/sizeof(g_rRlmPowerLimitConfiguration_25664[0]), g_rRlmPowerLimitConfiguration_25664},
+    {24781, sizeof(g_rRlmPowerLimitConfiguration_24781)/sizeof(g_rRlmPowerLimitConfiguration_24781[0]), g_rRlmPowerLimitConfiguration_24781},
+    {25677, sizeof(g_rRlmPowerLimitConfiguration_25677)/sizeof(g_rRlmPowerLimitConfiguration_25677[0]), g_rRlmPowerLimitConfiguration_25677},
+    {24626, sizeof(g_rRlmPowerLimitConfiguration_24626)/sizeof(g_rRlmPowerLimitConfiguration_24626[0]), g_rRlmPowerLimitConfiguration_24626},
+    {25680, sizeof(g_rRlmPowerLimitConfiguration_25680)/sizeof(g_rRlmPowerLimitConfiguration_25680[0]), g_rRlmPowerLimitConfiguration_25680},
+    {25693, sizeof(g_rRlmPowerLimitConfiguration_25693)/sizeof(g_rRlmPowerLimitConfiguration_25693[0]), g_rRlmPowerLimitConfiguration_25693},
+    {25694, sizeof(g_rRlmPowerLimitConfiguration_25694)/sizeof(g_rRlmPowerLimitConfiguration_25694[0]), g_rRlmPowerLimitConfiguration_25694},
+    {25612, sizeof(g_rRlmPowerLimitConfiguration_25612)/sizeof(g_rRlmPowerLimitConfiguration_25612[0]), g_rRlmPowerLimitConfiguration_25612},
     {24774, sizeof(g_rRlmPowerLimitConfiguration_24774)/sizeof(g_rRlmPowerLimitConfiguration_24774[0]), g_rRlmPowerLimitConfiguration_24774},
     {24716, sizeof(g_rRlmPowerLimitConfiguration_24716)/sizeof(g_rRlmPowerLimitConfiguration_24716[0]), g_rRlmPowerLimitConfiguration_24716},
     {24921, sizeof(g_rRlmPowerLimitConfiguration_24921)/sizeof(g_rRlmPowerLimitConfiguration_24921[0]), g_rRlmPowerLimitConfiguration_24921},
@@ -1475,6 +1629,15 @@ struct oplus_country_pwr_limit g_oplusCountryPwrLimit[] = {
     {24891, sizeof(g_rRlmPowerLimitConfiguration_24891)/sizeof(g_rRlmPowerLimitConfiguration_24891[0]), g_rRlmPowerLimitConfiguration_24891},
     {24035, sizeof(g_rRlmPowerLimitConfiguration_24035)/sizeof(g_rRlmPowerLimitConfiguration_24035[0]), g_rRlmPowerLimitConfiguration_24035},
     {24345, sizeof(g_rRlmPowerLimitConfiguration_24035)/sizeof(g_rRlmPowerLimitConfiguration_24035[0]), g_rRlmPowerLimitConfiguration_24035},
+    {25682, sizeof(g_rRlmPowerLimitConfiguration_25682)/sizeof(g_rRlmPowerLimitConfiguration_25682[0]), g_rRlmPowerLimitConfiguration_25682},
+    {25683, sizeof(g_rRlmPowerLimitConfiguration_25683)/sizeof(g_rRlmPowerLimitConfiguration_25683[0]), g_rRlmPowerLimitConfiguration_25683},
+    {25701, sizeof(g_rRlmPowerLimitConfiguration_25701)/sizeof(g_rRlmPowerLimitConfiguration_25701[0]), g_rRlmPowerLimitConfiguration_25701},
+    {25921, sizeof(g_rRlmPowerLimitConfiguration_25921)/sizeof(g_rRlmPowerLimitConfiguration_25921[0]), g_rRlmPowerLimitConfiguration_25921},
+    {25925, sizeof(g_rRlmPowerLimitConfiguration_25921)/sizeof(g_rRlmPowerLimitConfiguration_25921[0]), g_rRlmPowerLimitConfiguration_25921},
+    {25971, sizeof(g_rRlmPowerLimitConfiguration_25921)/sizeof(g_rRlmPowerLimitConfiguration_25921[0]), g_rRlmPowerLimitConfiguration_25921},
+    {25972, sizeof(g_rRlmPowerLimitConfiguration_25921)/sizeof(g_rRlmPowerLimitConfiguration_25921[0]), g_rRlmPowerLimitConfiguration_25921},
+    {25973, sizeof(g_rRlmPowerLimitConfiguration_25921)/sizeof(g_rRlmPowerLimitConfiguration_25921[0]), g_rRlmPowerLimitConfiguration_25921},
+    {25974, sizeof(g_rRlmPowerLimitConfiguration_25921)/sizeof(g_rRlmPowerLimitConfiguration_25921[0]), g_rRlmPowerLimitConfiguration_25921},
 };
 
 struct oplus_country_pwr_limit_he g_oplusCountryPwrLimitHe[] = {
@@ -1490,12 +1653,26 @@ struct oplus_country_pwr_limit_he g_oplusCountryPwrLimitHe[] = {
     {24750, sizeof(g_rRlmPowerLimitConfigurationHE_24750)/sizeof(g_rRlmPowerLimitConfigurationHE_24750[0]), g_rRlmPowerLimitConfigurationHE_24750},
     {24706, sizeof(g_rRlmPowerLimitConfigurationHE_24706)/sizeof(g_rRlmPowerLimitConfigurationHE_24706[0]), g_rRlmPowerLimitConfigurationHE_24706},
     {24780, sizeof(g_rRlmPowerLimitConfigurationHE_24780)/sizeof(g_rRlmPowerLimitConfigurationHE_24780[0]), g_rRlmPowerLimitConfigurationHE_24780},
+    {25664, sizeof(g_rRlmPowerLimitConfigurationHE_25664)/sizeof(g_rRlmPowerLimitConfigurationHE_25664[0]), g_rRlmPowerLimitConfigurationHE_25664},
+    {24781, sizeof(g_rRlmPowerLimitConfigurationHE_24781)/sizeof(g_rRlmPowerLimitConfigurationHE_24781[0]), g_rRlmPowerLimitConfigurationHE_24781},
+    {25677, sizeof(g_rRlmPowerLimitConfigurationHE_25677)/sizeof(g_rRlmPowerLimitConfigurationHE_25677[0]), g_rRlmPowerLimitConfigurationHE_25677},
+    {24626, sizeof(g_rRlmPowerLimitConfigurationHE_24626)/sizeof(g_rRlmPowerLimitConfigurationHE_24626[0]), g_rRlmPowerLimitConfigurationHE_24626},
+    {25680, sizeof(g_rRlmPowerLimitConfigurationHE_25680)/sizeof(g_rRlmPowerLimitConfigurationHE_25680[0]), g_rRlmPowerLimitConfigurationHE_25680},
+    {25693, sizeof(g_rRlmPowerLimitConfigurationHE_25693)/sizeof(g_rRlmPowerLimitConfigurationHE_25693[0]), g_rRlmPowerLimitConfigurationHE_25693},
+    {25694, sizeof(g_rRlmPowerLimitConfigurationHE_25694)/sizeof(g_rRlmPowerLimitConfigurationHE_25694[0]), g_rRlmPowerLimitConfigurationHE_25694},
+    {25612, sizeof(g_rRlmPowerLimitConfigurationHE_25612)/sizeof(g_rRlmPowerLimitConfigurationHE_25612[0]), g_rRlmPowerLimitConfigurationHE_25612},
     {24774, sizeof(g_rRlmPowerLimitConfigurationHE_24774)/sizeof(g_rRlmPowerLimitConfigurationHE_24774[0]), g_rRlmPowerLimitConfigurationHE_24774},
     {24716, sizeof(g_rRlmPowerLimitConfigurationHE_24716)/sizeof(g_rRlmPowerLimitConfigurationHE_24716[0]), g_rRlmPowerLimitConfigurationHE_24716},
     {24051, sizeof(g_rRlmPowerLimitConfigurationHE_24051)/sizeof(g_rRlmPowerLimitConfigurationHE_24051[0]), g_rRlmPowerLimitConfigurationHE_24051},
     {24271, sizeof(g_rRlmPowerLimitConfigurationHE_24051)/sizeof(g_rRlmPowerLimitConfigurationHE_24051[0]), g_rRlmPowerLimitConfigurationHE_24051},
     {24035, sizeof(g_rRlmPowerLimitConfigurationHE_24035)/sizeof(g_rRlmPowerLimitConfigurationHE_24035[0]), g_rRlmPowerLimitConfigurationHE_24035},
     {24345, sizeof(g_rRlmPowerLimitConfigurationHE_24035)/sizeof(g_rRlmPowerLimitConfigurationHE_24035[0]), g_rRlmPowerLimitConfigurationHE_24035},
+    {25921, sizeof(g_rRlmPowerLimitConfigurationHE_25921)/sizeof(g_rRlmPowerLimitConfigurationHE_25921[0]), g_rRlmPowerLimitConfigurationHE_25921},
+    {25925, sizeof(g_rRlmPowerLimitConfigurationHE_25921)/sizeof(g_rRlmPowerLimitConfigurationHE_25921[0]), g_rRlmPowerLimitConfigurationHE_25921},
+    {25971, sizeof(g_rRlmPowerLimitConfigurationHE_25921)/sizeof(g_rRlmPowerLimitConfigurationHE_25921[0]), g_rRlmPowerLimitConfigurationHE_25921},
+    {25972, sizeof(g_rRlmPowerLimitConfigurationHE_25921)/sizeof(g_rRlmPowerLimitConfigurationHE_25921[0]), g_rRlmPowerLimitConfigurationHE_25921},
+    {25973, sizeof(g_rRlmPowerLimitConfigurationHE_25921)/sizeof(g_rRlmPowerLimitConfigurationHE_25921[0]), g_rRlmPowerLimitConfigurationHE_25921},
+    {25974, sizeof(g_rRlmPowerLimitConfigurationHE_25921)/sizeof(g_rRlmPowerLimitConfigurationHE_25921[0]), g_rRlmPowerLimitConfigurationHE_25921},
 };
 
 struct oplus_country_pwr_limit_hebw160 g_oplusCountryPwrLimitHeBw160[] = {
@@ -1595,6 +1772,14 @@ struct oplus_country_pwr_limit_default g_oplusCountryPwrLimitDefault[] = {
     {24750, sizeof(g_rRlmPowerLimitDefault_24750)/sizeof(g_rRlmPowerLimitDefault_24750[0]), g_rRlmPowerLimitDefault_24750},
     {24706, sizeof(g_rRlmPowerLimitDefault_24706)/sizeof(g_rRlmPowerLimitDefault_24706[0]), g_rRlmPowerLimitDefault_24706},
     {24780, sizeof(g_rRlmPowerLimitDefault_24780)/sizeof(g_rRlmPowerLimitDefault_24780[0]), g_rRlmPowerLimitDefault_24780},
+    {25664, sizeof(g_rRlmPowerLimitDefault_25664)/sizeof(g_rRlmPowerLimitDefault_25664[0]), g_rRlmPowerLimitDefault_25664},
+    {24781, sizeof(g_rRlmPowerLimitDefault_24781)/sizeof(g_rRlmPowerLimitDefault_24781[0]), g_rRlmPowerLimitDefault_24781},
+    {25677, sizeof(g_rRlmPowerLimitDefault_25677)/sizeof(g_rRlmPowerLimitDefault_25677[0]), g_rRlmPowerLimitDefault_25677},
+    {24626, sizeof(g_rRlmPowerLimitDefault_24626)/sizeof(g_rRlmPowerLimitDefault_24626[0]), g_rRlmPowerLimitDefault_24626},
+    {25680, sizeof(g_rRlmPowerLimitDefault_25680)/sizeof(g_rRlmPowerLimitDefault_25680[0]), g_rRlmPowerLimitDefault_25680},
+    {25693, sizeof(g_rRlmPowerLimitDefault_25693)/sizeof(g_rRlmPowerLimitDefault_25693[0]), g_rRlmPowerLimitDefault_25693},
+    {25694, sizeof(g_rRlmPowerLimitDefault_25694)/sizeof(g_rRlmPowerLimitDefault_25694[0]), g_rRlmPowerLimitDefault_25694},
+    {25612, sizeof(g_rRlmPowerLimitDefault_25612)/sizeof(g_rRlmPowerLimitDefault_25612[0]), g_rRlmPowerLimitDefault_25612},
     {24774, sizeof(g_rRlmPowerLimitDefault_24774)/sizeof(g_rRlmPowerLimitDefault_24774[0]), g_rRlmPowerLimitDefault_24774},
     {24716, sizeof(g_rRlmPowerLimitDefault_24716)/sizeof(g_rRlmPowerLimitDefault_24716[0]), g_rRlmPowerLimitDefault_24716},
     {24921, sizeof(g_rRlmPowerLimitDefault_24921)/sizeof(g_rRlmPowerLimitDefault_24921[0]), g_rRlmPowerLimitDefault_24921},
@@ -1615,6 +1800,15 @@ struct oplus_country_pwr_limit_default g_oplusCountryPwrLimitDefault[] = {
     {24891, sizeof(g_rRlmPowerLimitDefault_24891)/sizeof(g_rRlmPowerLimitDefault_24891[0]), g_rRlmPowerLimitDefault_24891},
     {24035, sizeof(g_rRlmPowerLimitDefault_24035)/sizeof(g_rRlmPowerLimitDefault_24035[0]), g_rRlmPowerLimitDefault_24035},
     {24345, sizeof(g_rRlmPowerLimitDefault_24035)/sizeof(g_rRlmPowerLimitDefault_24035[0]), g_rRlmPowerLimitDefault_24035},
+    {25682, sizeof(g_rRlmPowerLimitDefault_25682)/sizeof(g_rRlmPowerLimitDefault_25682[0]), g_rRlmPowerLimitDefault_25682},
+    {25683, sizeof(g_rRlmPowerLimitDefault_25683)/sizeof(g_rRlmPowerLimitDefault_25683[0]), g_rRlmPowerLimitDefault_25683},
+    {25701, sizeof(g_rRlmPowerLimitDefault_25701)/sizeof(g_rRlmPowerLimitDefault_25701[0]), g_rRlmPowerLimitDefault_25701},
+    {25921, sizeof(g_rRlmPowerLimitDefault_25921)/sizeof(g_rRlmPowerLimitDefault_25921[0]), g_rRlmPowerLimitDefault_25921},
+    {25925, sizeof(g_rRlmPowerLimitDefault_25921)/sizeof(g_rRlmPowerLimitDefault_25921[0]), g_rRlmPowerLimitDefault_25921},
+    {25971, sizeof(g_rRlmPowerLimitDefault_25921)/sizeof(g_rRlmPowerLimitDefault_25921[0]), g_rRlmPowerLimitDefault_25921},
+    {25972, sizeof(g_rRlmPowerLimitDefault_25921)/sizeof(g_rRlmPowerLimitDefault_25921[0]), g_rRlmPowerLimitDefault_25921},
+    {25973, sizeof(g_rRlmPowerLimitDefault_25921)/sizeof(g_rRlmPowerLimitDefault_25921[0]), g_rRlmPowerLimitDefault_25921},
+    {25974, sizeof(g_rRlmPowerLimitDefault_25921)/sizeof(g_rRlmPowerLimitDefault_25921[0]), g_rRlmPowerLimitDefault_25921},
 };
 #if (CFG_SUPPORT_WIFI_6G_PWR_MODE == 1)
 struct oplus_country_pwr_limit_default g_oplusCountryPwrLimitDefault_VLP[] = {
@@ -1687,6 +1881,18 @@ struct DOMAIN_INFO_ENTRY *rlmDomainGetDomainInfo(struct ADAPTER *prAdapter)
 	else if (prAdapter->prDomainInfo)
 		return prAdapter->prDomainInfo;
 
+		
+    //#ifdef OPLUS_BUG_COMPATIBILITY
+    //PSW.CN.WiFi.BASIC.HARDWARE.2014076, 2021/08/18
+    //Add new region cfg implementation
+    //#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 0))
+    prDomainInfo = oplusGetActiveDomainInfo(prAdapter);
+    if(prDomainInfo) {
+        return prDomainInfo;
+    }
+    //#endif
+    //#endif
+		
 	DBGLOG(RLM, TRACE, "eRegChannelListMap=%d, u2CountryCode=0x%04x\n",
 			   prRegInfo->eRegChannelListMap,
 			   prAdapter->rWifiVar.u2CountryCode);
@@ -2334,6 +2540,17 @@ void rlmDomainSendPassiveScanInfoCmd(struct ADAPTER *prAdapter)
 
 	DBGLOG(RLM, TRACE, "u2CountryCode=0x%04x\n",
 	       prAdapter->rWifiVar.u2CountryCode);
+
+    //#ifdef OPLUS_BUG_COMPATIBILITY
+    //PSW.CN.WiFi.BASIC.HARDWARE.2014076, 2021/08/18
+    //Add new region cfg implementation
+    //#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 0))
+    if(oplusSendPassiveDomainInfo(prAdapter)){
+        cnmMemFree(prAdapter, prCmd);
+        return;
+    }
+    //#endif
+    //#endif /* OPLUS_BUG_COMPATIBILITY */
 
 	u2TargetCountryCode = prAdapter->rWifiVar.u2CountryCode;
 

@@ -5,6 +5,7 @@
 
 #include <linux/module.h>
 #include <linux/proc_fs.h>
+#include "device_info_storage.h"
 #include "device_info.h"
 #include <soc/oplus/system/oplus_project.h>
 #include <linux/slab.h>
@@ -198,57 +199,6 @@ static const struct file_operations device_node_fops = {
 };
 #endif
 
-static int devinfo_read_emmc_func(struct seq_file *s, void *v)
-{
-	struct mmc_host *mmc = (struct mmc_host *)s->private;
-	char *manufacture = NULL;
-	if (!mmc) {
-		return -EINVAL;
-	}
-	switch (mmc->card->cid.manfid) {
-	case  0x11:
-		manufacture = "TOSHIBA";
-		break;
-	case  0x15:
-		manufacture = "SAMSUNG";
-		break;
-	case  0x45:
-		manufacture = "SANDISK";
-		break;
-	case  0x90:
-		manufacture = "HYNIX";
-		break;
-	case 0xFE:
-		manufacture = "ELPIDA";
-		break;
-	case 0x13:
-		manufacture = "MICRON";
-		break;
-	case 0x9B:
-		manufacture = "YMTC";
-		break;
-	case 0x32:
-		manufacture = "PHISON";
-		break;
-	case 0xD6:
-		if (NULL != strstr(mmc->card->cid.prod_name, "C9C761") || NULL != strstr(mmc->card->cid.prod_name, "C9C762")
-			|| NULL != strstr(mmc->card->cid.prod_name, "C9C764")) {
-			manufacture = "FORESEE";
-		} else {
-			manufacture = "HG";
-		}
-		break;
-	case 0xf4:
-		manufacture = "BIWIN";
-		break;
-	default:
-		printk("%s unknown mmc->card->cid.manfid is %x\n", __func__, mmc->card->cid.manfid);
-		manufacture = "Unknown";
-	}
-	seq_printf(s, "Device version:\t\t%s\n", mmc->card->cid.prod_name);
-	seq_printf(s, "Device manufacture:\t\t%s\n", manufacture);
-	return 0;
-}
 static int devinfo_read_emmcfw_func(struct seq_file *s, void *v)
 {
 	struct mmc_host *mmc = (struct mmc_host *)s->private;
@@ -1268,7 +1218,11 @@ static uint32_t get_process_id(uint32_t vendor_id) {
 			1100 and 1101 means D1z
 			1110 means D1zP */
 			mr8_density_value = get_mr_value(DDR_MR8_DENSITY);
+#if (defined(CONFIG_MTK_PLATFORM) || defined(CONFIG_OPLUS_DEVICE_INFO_MTK_PLATFORM)) /* MTK */
+			process_id |= (mr8_density_value >> 2) & 0xF;
+#else /* Qcom */
 			process_id |= mr8_density_value;
+#endif
 		}
 		break;
 	case CXMT_VENDOR_ID:
@@ -1349,7 +1303,6 @@ static int get_process_name(char *process_name) {
 static int __attribute__((__unused__)) init_ddr_vendor_size(struct device_info *dev_info)
 {
 	uint32_t ddr_type = DRAMC_TOP_TYPE_LPDDR5;
-	unsigned int rk_cnt;
 	unsigned int rk_size[DRAMC_MAX_RK] = {0};
 	char ddr_manufacture[DDR_INFO_LEN] = {0};
 	struct manufacture_info *info = NULL;
@@ -1393,24 +1346,11 @@ static int __attribute__((__unused__)) init_ddr_vendor_size(struct device_info *
 		}
 	}
 
-
 	ddr_vendor_id = get_mr_value(DDR_MR5);
-
-	ret = of_property_read_u32(mem_node, "rk_cnt", &rk_cnt);
-	if (ret < 0) {
-		pr_err("rk_cnt read error \n");
-		return -ENOENT;
-	}
-
 	ret = of_property_read_u32_array(mem_node, "rk_size", rk_size, 2);
 	if (ret < 0) {
 		pr_err("rk_size read error \n");
 		goto out;
-	}
-
-	for (i = 0; i < DRAMC_MAX_RK; i++) {
-		if(i + 1 > rk_cnt)
-			rk_size[i] = 0;
 	}
 
 	ret = of_property_read_u32(mem_node, "dram_type", &ddr_type);

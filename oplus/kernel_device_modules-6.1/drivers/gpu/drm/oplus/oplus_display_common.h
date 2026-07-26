@@ -30,6 +30,7 @@ int oplus_display_panel_set_pq_trigger(void *buf);
 void oplus_te_check(struct mtk_drm_crtc *mtk_crtc, unsigned long long te_time_diff);
 int oplus_display_panel_get_panel_bpp(void *buf);
 int oplus_display_panel_get_panel_type(void *data);
+int oplus_display_panel_get_iris_loopback_status(void *buf);
 int oplus_display_panel_set_hbm_max(void *data);
 int oplus_display_panel_get_hbm_max(void *data);
 ssize_t oplus_get_hbm_max_debug(struct kobject *obj,
@@ -39,4 +40,5 @@ ssize_t oplus_set_hbm_max_debug(struct kobject *obj,
 		const char *buf, size_t count);
 void oplus_mtk_read_ddic_v2(u8 ddic_reg, int ret_num, char ret_val[10]);
 void oplus_ddic_dsi_send_cmd(unsigned int cmd_num, char val[20]);
+int oplus_display_get_brightness_time(void *data);
 #endif /*_OPLUS_DISPLAY_COMMON_H_*/

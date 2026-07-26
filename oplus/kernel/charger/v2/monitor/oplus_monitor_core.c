@@ -18,6 +18,7 @@
 #include <soc/oplus/system/oplus_project.h>
 #endif
 #include <oplus_chg_module.h>
+#include <oplus_chg_voter.h>
 #include <oplus_chg_vooc.h>
 #include <oplus_mms_gauge.h>
 #include <oplus_mms_wired.h>
@@ -35,6 +36,10 @@
 #include <oplus_i2c_rst_notify.h>
 #endif
 #include <oplus_chg_plc.h>
+
+#if IS_ENABLED(CONFIG_OPLUS_CHG_STATE_KEEP)
+#include "track/oplus_track_state_keep.h"
+#endif
 
 __maybe_unused static bool is_fv_votable_available(struct oplus_monitor *chip)
 {
@@ -204,7 +209,8 @@ static void oplus_monitor_update_charge_info(struct oplus_monitor *chip)
 			chip->wls_vout_mv = data.intval;
 			oplus_mms_get_item_data(chip->wls_topic, WLS_ITEM_WLS_TYPE, &data, true);
 			chip->wls_charge_type = data.intval;
-			chip->wls_pre_type = chip->wls_charge_type;
+			if (chip->wls_charge_type)
+				chip->wls_pre_type = chip->wls_charge_type;
 			oplus_mms_get_item_data(chip->wls_topic, WLS_ITEM_MAGCVR, &data, true);
 			chip->wls_magcvr_status = data.intval;
 		}
@@ -280,7 +286,7 @@ static void oplus_monitor_charge_info_update_work(struct work_struct *work)
 						  charge_info_update_work);
 	union mms_msg_data data = { 0 };
 	static int dump_count = 0;
-	static long update_reg_jiffies;
+	static int update_reg_soc = -EINVAL;
 	int rc;
 	char sub_batt_info[MAX_SUB_BATT_INFO] = {0};
 	int index = 0;
@@ -309,7 +315,7 @@ static void oplus_monitor_charge_info_update_work(struct work_struct *work)
 			chip->main_ibat, chip->main_soc, chip->sub_ibat, chip->sub_soc);
 
 	printk(KERN_INFO "OPLUS_CHG[oplus_charge_info]: "
-		"BATTERY[%d %d %d %d %d %d %d %d %d %d %d 0x%x], "
+		"BATTERY[%d %d %d %d %d %d %d %d %d %d %d 0x%x %d], "
 		"CHARGE[%d %d %d %d], "
 		"WIRED[%d %d %d %d %d 0x%x %d %d %d %d %d], "
 		"WIRELESS[%d %d %d %d %d 0x%x %d %d %d], "
@@ -319,7 +325,7 @@ static void oplus_monitor_charge_info_update_work(struct work_struct *work)
 		chip->batt_temp, chip->shell_temp, chip->vbat_mv,
 		chip->vbat_min_mv, chip->ibat_ma, chip->batt_soc, chip->ui_soc,
 		chip->smooth_soc, chip->batt_rm, chip->batt_fcc, chip->batt_exist,
-		chip->batt_err_code,
+		chip->batt_err_code, chip->gauge_car_c,
 		chip->fv_mv, chip->fcc_ma, chip->chg_disable, chip->chg_user_disable,
 		chip->wired_online, chip->wired_ibus_ma, chip->wired_vbus_mv,
 		chip->wired_icl_ma, chip->wired_charge_type, chip->wired_err_code,
@@ -337,15 +343,11 @@ static void oplus_monitor_charge_info_update_work(struct work_struct *work)
 		chip->batt_fcc_comp, chip->batt_soh_comp, chip->uisoc_keep_2_err,
 		sub_batt_info);
 
-#ifndef CONFIG_DISABLE_OPLUS_FUNCTION
-	if (get_eng_version() != PREVERSION || chip->wired_online || chip->wls_online) {
-#else
 	if (chip->wired_online || chip->wls_online) {
-#endif
-		update_reg_jiffies = jiffies;
+		update_reg_soc = chip->batt_soc;
 	} else {
-		if (time_is_before_eq_jiffies(update_reg_jiffies + (unsigned long)(300 * HZ))) {
-			update_reg_jiffies = jiffies;
+		if (update_reg_soc != chip->batt_soc) {
+			update_reg_soc = chip->batt_soc;
 			rc = oplus_mms_get_item_data(chip->gauge_topic, GAUGE_ITEM_REG_INFO, &data, true);
 			if (rc == 0 && data.strval && strlen(data.strval))
 				printk(KERN_INFO "OPLUS_CHG [main_gauge_reg_info] %s\n", data.strval);
@@ -376,14 +378,15 @@ static int comm_info_dump_log_data(char *buffer, int size, void *dev_data)
 
 	snprintf(buffer, size, ",%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,"
 		"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,"
-		"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+		"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,"
+		"%d,%d,%d,%d",
 		chip->batt_temp, chip->shell_temp, chip->vbat_mv, chip->vbat_min_mv, chip->ibat_ma,
 		chip->batt_soc, chip->ui_soc, chip->wired_online, chip->wired_charge_type, chip->notify_code,
 		chip->wired_ibus_ma, chip->wired_vbus_mv, chip->smooth_soc, chip->led_on, chip->fv_mv,
 		chip->fcc_ma, chip->wired_icl_ma, chip->otg_switch_status, chip->cool_down, chip->bcc_current,
 		chip->normal_cool_down, chip->chg_cycle_status, chip->mmi_chg, chip->usb_status, chip->cc_detect,
 		chip->batt_full, chip->rechging, chip->pd_svooc, chip->batt_status, chip->batt_qmax,
-		chip->batt_soh, chip->gauge_car_c);
+		chip->batt_soh, chip->gauge_car_c, chip->batt_rm, chip->batt_fcc);
 
 	return 0;
 }
@@ -401,7 +404,7 @@ static int comm_info_get_log_head(char *buffer, int size, void *dev_data)
 		"wired_ibus_ma,wired_vbus_mv,smooth_soc,led_on,fv_mv,"
 		"fcc_ma,wired_icl_ma,otg_switch,cool_down,bcc_current,normal_cool_down,chg_cycle,"
 		"mmi_chg,usb_status,cc_detect,batt_full,rechging,pd_svooc,prop_status,batt_qmax,"
-		"batt_soh,gauge_car_c");
+		"batt_soh,gauge_car_c,batt_rm,batt_fcc");
 
 	return 0;
 }
@@ -632,6 +635,7 @@ static void oplus_monitor_retention_subs_callback(struct mms_subscribe *subs,
 				chip->total_disconnect_count > 0)
 				oplus_chg_track_upload_wired_retention_online_info(chip);
 			chip->pre_retention_state = chip->retention_state;
+			oplus_chg_track_update_break_ui_online();
 			break;
 		case RETENTION_ITEM_TOTAL_DISCONNECT_COUNT:
 			oplus_mms_get_item_data(chip->retention_topic, id, &data, false);
@@ -874,6 +878,18 @@ static void oplus_monitor_wired_plugin_work(struct work_struct *work)
 		container_of(work, struct oplus_monitor, wired_plugin_work);
 	oplus_chg_track_check_wired_charging_break(chip->wired_online);
 	chip->oplus_liquid_intake_check_led_status = false;
+}
+
+static void oplus_monitor_wired_present_work(struct work_struct *work)
+{
+	bool wired_present = false;
+	union mms_msg_data data = { 0 };
+	struct oplus_monitor *chip =
+		container_of(work, struct oplus_monitor, wired_present_work);
+
+	oplus_mms_get_item_data(chip->wired_topic, WIRED_ITEM_PRESENT, &data, false);
+	wired_present = !!data.intval;
+	oplus_chg_track_check_wired_mul_break_stat(wired_present);
 }
 
 #define TIMER_SIZE 10
@@ -1132,9 +1148,13 @@ static void oplus_monitor_wired_subs_callback(struct mms_subscribe *subs,
 			chip->notify_flag = 0;
 			if (!chip->wired_online)
 				oplus_chg_track_record_dual_chan_end(chip);
+			oplus_chg_track_update_break_ui_online();
 			schedule_work(&chip->charge_info_update_work);
 			schedule_work(&chip->wired_plugin_work);
 			schedule_delayed_work(&chip->dischg_profile_check_work, 0);
+			break;
+		case WIRED_ITEM_PRESENT:
+			schedule_work(&chip->wired_present_work);
 			break;
 		case WIRED_ITEM_ERR_CODE:
 			oplus_mms_get_item_data(chip->wired_topic, id, &data,
@@ -1175,6 +1195,10 @@ static void oplus_monitor_wired_subs_callback(struct mms_subscribe *subs,
 			break;
 		case WIRED_ITEM_ONLINE_STATUS_ERR:
 			oplus_chg_track_upload_wired_online_err_info(chip);
+			break;
+		case WIRED_ITEM_VBUS_VOL_TYPE:
+			oplus_mms_get_item_data(chip->wired_topic, id, &data, false);
+			chip->vbus_vol_type = data.intval;
 			break;
 		default:
 			break;
@@ -1223,6 +1247,8 @@ static void oplus_monitor_subscribe_wired_topic(struct oplus_mms *topic,
 	oplus_mms_get_item_data(chip->wired_topic, WIRED_TIME_ABNORMAL_ADAPTER, &data,
 				true);
 	chip->pd_svooc = !!data.intval;
+	oplus_mms_get_item_data(chip->wired_topic, WIRED_ITEM_VBUS_VOL_TYPE, &data, true);
+	chip->vbus_vol_type = data.intval;
 }
 
 static void oplus_monitor_wls_subs_callback(struct mms_subscribe *subs,
@@ -1239,6 +1265,7 @@ static void oplus_monitor_wls_subs_callback(struct mms_subscribe *subs,
 			chip->wls_online = !!data.intval;
 			schedule_work(&chip->charge_info_update_work);
 			oplus_chg_track_check_wls_charging_break(!!data.intval);
+			oplus_chg_track_check_wls_mul_break_stat(!!data.intval);
 			schedule_delayed_work(&chip->dischg_profile_check_work, 0);
 			break;
 		default:
@@ -1573,6 +1600,11 @@ static void oplus_monitor_comm_subs_callback(struct mms_subscribe *subs,
 			chip->rechg_soc_threshold =RECHG_SOC_TO_SOC(data.intval);
 			oplus_chg_track_upload_rechg_info(chip);
 			break;
+		case COMM_ITEM_BOOT_COMPLETED:
+			oplus_mms_get_item_data(chip->comm_topic, COMM_ITEM_BOOT_COMPLETED, &data, false);
+			if (!!data.intval)
+				oplus_chg_track_update_prechg_r_data(chip);
+			break;
 		default:
 			break;
 		}
@@ -1649,6 +1681,10 @@ static void oplus_monitor_subscribe_comm_topic(struct oplus_mms *topic,
 	oplus_mms_get_item_data(chip->comm_topic, COMM_ITEM_RECHG_SOC_EN_STATUS, &data, false);
 	chip->rechg_soc_en = RECHG_SOC_TO_ENABLE(data.intval);
 	chip->rechg_soc_threshold = RECHG_SOC_TO_SOC(data.intval);
+
+	oplus_mms_get_item_data(chip->comm_topic, COMM_ITEM_BOOT_COMPLETED, &data, true);
+	if (!!data.intval)
+		oplus_chg_track_update_prechg_r_data(chip);
 
 	schedule_delayed_work(&chip->dischg_profile_check_work, 0);
 }
@@ -2044,6 +2080,79 @@ static struct mms_item oplus_monitor_item[] = {
 			.update = NULL,
 		}
 	},
+	{
+		.desc = {
+			.item_id = ERR_ITEM_DEVICE_ID,
+			.str_data = true,
+			.up_thr_enable = false,
+			.down_thr_enable = false,
+			.dead_thr_enable = false,
+			.update = NULL,
+		}
+	},
+	{
+		.desc = {
+			.item_id = ERR_ITEM_ERR_PHY_CP_INFO,
+			.str_data = true,
+			.up_thr_enable = false,
+			.down_thr_enable = false,
+			.dead_thr_enable = false,
+			.update = NULL,
+		}
+	},
+	{
+		.desc = {
+			.item_id = ERR_ITEM_PPS,
+			.str_data = true,
+			.up_thr_enable = false,
+			.down_thr_enable = false,
+			.dead_thr_enable = false,
+			.update = NULL,
+		}
+	},
+	{
+		.desc = {
+			.item_id = ERR_ITEM_GAUGE_R_INFO,
+			.str_data = true,
+			.up_thr_enable = false,
+			.down_thr_enable = false,
+			.dead_thr_enable = false,
+			.update = NULL,
+		}
+	},
+	{
+		.desc = {
+			.item_id = ERR_ITEM_SOCCP_CRASH,
+		}
+	},
+	{
+		.desc = {
+			.item_id = ERR_ITEM_FCL_INFO,
+			.str_data = true,
+			.up_thr_enable = false,
+			.down_thr_enable = false,
+			.dead_thr_enable = false,
+			.update = NULL,
+		}
+	},
+	{
+		.desc = {
+			.item_id = ERR_ITEM_BS_INFO,
+			.str_data = true,
+		}
+	},
+	{
+		.desc = {
+			.item_id = ERR_ITEM_STATE_KEEP_INFO,
+			.str_data = true,
+		}
+	},
+	{
+		.desc = {
+			.item_id = ERR_ITEM_STATE_KEEP_ABNORMAL,
+			.str_data = true,
+		}
+	},
 };
 
 static const struct oplus_mms_desc oplus_monitor_desc = {
@@ -2142,6 +2251,7 @@ static int oplus_monitor_probe(struct platform_device *pdev)
 	INIT_WORK(&chip->charge_info_update_work,
 		  oplus_monitor_charge_info_update_work);
 	INIT_WORK(&chip->wired_plugin_work, oplus_monitor_wired_plugin_work);
+	INIT_WORK(&chip->wired_present_work, oplus_monitor_wired_present_work);
 	INIT_WORK(&chip->ffc_step_change_work, oplus_monitor_ffc_step_change_work);
 	INIT_WORK(&chip->ffc_end_work, oplus_monitor_ffc_end_work);
 	INIT_DELAYED_WORK(&chip->water_inlet_detect_work, oplus_mms_water_inlet_detect_work);
@@ -2172,6 +2282,9 @@ static int oplus_monitor_probe(struct platform_device *pdev)
 	oplus_mms_wait_topic("ufcs", oplus_monitor_subscribe_ufcs_topic, chip);
 	oplus_mms_wait_topic("retention", oplus_monitor_subscribe_retention_topic, chip);
 	oplus_mms_wait_topic("plc", oplus_monitor_subscribe_plc_topic, chip);
+#if IS_ENABLED(CONFIG_OPLUS_CHG_STATE_KEEP)
+	oplus_mms_wait_topic("state_keep", oplus_monitor_subscribe_keep_topic, chip);
+#endif
 
 	chg_info("probe success\n");
 	return 0;
@@ -2185,7 +2298,11 @@ topic_init_err:
 	return rc;
 }
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+static void oplus_monitor_remove(struct platform_device *pdev)
+#else
 static int oplus_monitor_remove(struct platform_device *pdev)
+#endif
 {
 	struct oplus_monitor *chip = platform_get_drvdata(pdev);
 
@@ -2203,11 +2320,17 @@ static int oplus_monitor_remove(struct platform_device *pdev)
 		oplus_mms_unsubscribe(chip->ufcs_subs);
 	if (!IS_ERR_OR_NULL(chip->plc_subs))
 		oplus_mms_unsubscribe(chip->plc_subs);
+#if IS_ENABLED(CONFIG_OPLUS_CHG_STATE_KEEP)
+	if (!IS_ERR_OR_NULL(chip->keep_subs))
+		oplus_mms_unsubscribe(chip->keep_subs);
+#endif
 	oplus_chg_track_driver_exit(chip);
 	platform_set_drvdata(pdev, NULL);
 	devm_kfree(&pdev->dev, chip);
 
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 	return 0;
+#endif
 }
 
 static void oplus_monitor_shutdown(struct platform_device *pdev)

@@ -19,6 +19,7 @@
 #include <linux/uaccess.h>
 #include <linux/fs.h>
 #include <linux/sched/clock.h>
+#include <linux/platform_device.h>
 
 #include <oplus_chg.h>
 #include <oplus_chg_module.h>
@@ -45,7 +46,7 @@
 
 #define UFCS_MONITOR_CYCLE_MS		1500
 #define UFCS_WATCHDOG_TIME_MS		3000
-#define UFCS_START_DEF_CURR_MA		1000
+
 #define UFCS_START_DEF_VOL_MV		5000
 #define UFCS_START_MAX_VOL_MV		5500
 #define UFCS_MONITOR_TIME_MS		500
@@ -54,6 +55,8 @@
 #define UFCS_ADSP_TEMP_SWITCH_DELAY	600
 #define UFCS_PRELIMINARY_IMP_TIME_MS	200
 #define UFCS_RESTART_TIMEOUT_MS	10000
+#define UFCS_START_DEF_CURR_MA_OPLUS	800
+#define UFCS_START_DEF_CURR_MA_THIRD	1000
 
 #define UFCS_WAIT_CURR_DOWN_TIMES	200
 #define UFCS_QUIT_CP_OVER_CURR		4000
@@ -85,7 +88,7 @@
 #define UFCS_VERIFY_CURR_THR_MA		4000
 #define UFCS_BOOT_RETRY_TIME_MAX_SECOND	12
 
-#define UFCS_PRELIMINARY_IMP_CHEKC_CURR	4000
+#define UFCS_PRELIMINARY_IMP_CHECK_CURR	4000
 #define SUBBOARD_TEMP_ABNORMAL_MAX_CURR	7300
 
 #define UFCS_RESETADAPTER_SLEEP_1000MS	1000
@@ -147,7 +150,7 @@ enum {
 };
 
 enum ufcs_emark_power {
-	UFCS_EMARK_POWER_DEFAULT = 3000,
+	UFCS_EMARK_POWER_DEFAULT = 4000,
 	UFCS_EMARK_POWER_THIRD = 5000,
 	UFCS_EMARK_POWER_V0 = 6500,
 	UFCS_EMARK_POWER_V1 = 10000,
@@ -235,13 +238,14 @@ struct oplus_ufcs_config {
 	unsigned int upper_compensation_mv;
 	int curr_max_ma_percent_75;
 	int curr_max_ma_percent_85;
+	int ufcs_watt_third;
 };
 
 struct oplus_ufcs_timer {
 	struct timespec pdo_timer;
 	struct timespec fastchg_timer;
 	struct timespec temp_timer;
-	struct timespec ibat_timer;
+	unsigned long ibat_jiffies;
 	int ufcs_max_time_ms;
 	unsigned long monitor_jiffies;
 };
@@ -376,6 +380,7 @@ struct oplus_ufcs {
 	struct mms_subscribe *retention_subs;
 	struct oplus_mms *plc_topic;
 	struct mms_subscribe *plc_subs;
+	struct oplus_mms *keep_topic;
 	struct oplus_chg_ic_dev *ufcs_ic;
 	struct oplus_chg_ic_dev *cp_ic;
 	struct oplus_chg_ic_dev *dpdm_switch;
@@ -478,11 +483,13 @@ struct oplus_ufcs {
 	bool oplus_cp_ucp_disable;
 	int emark_imax;
 	int power_imax;
+	int allow_check_soc;
 
 	int last_target_curr_ma;
 	int target_curr_ma;
 	int target_vbus_mv;
 	int curr_set_ma;
+	int curr_cc;
 	int vol_set_mv;
 	int bcc_max_curr;
 	int bcc_min_curr;
@@ -542,6 +549,12 @@ struct oplus_ufcs {
 	u16 ufcs_vid;
 	int batt_alarm;
 	unsigned int usb_status;
+	int ufcs_err_type;
+	bool fcl_support;
+	bool ss_check;
+	bool fcl_trigger;
+	int third_curve_target_vbus_mv;
+	int third_curve_target_ibus_ma;
 };
 
 struct current_level {
@@ -962,6 +975,26 @@ static int oplus_ufcs_set_oplus_adapter(struct oplus_ufcs *chip, bool oplus_adap
 	return rc;
 }
 
+static int oplus_ufcs_publish_test_mode(struct oplus_ufcs *chip)
+{
+	struct mms_msg *msg;
+	int rc;
+
+	msg = oplus_mms_alloc_msg(MSG_TYPE_ITEM, MSG_PRIO_LOW,
+				  UFCS_ITEM_TEST_MODE);
+	if (msg == NULL) {
+		chg_err("alloc msg error\n");
+		return -ENOMEM;
+	}
+	rc = oplus_mms_publish_msg_sync(chip->ufcs_topic, msg);
+	if (rc < 0) {
+		chg_err("publish test_mode msg error, rc=%d\n", rc);
+		kfree(msg);
+	}
+
+	return rc;
+}
+
 static void oplus_ufcs_set_plc_strategy(struct oplus_ufcs *chip)
 {
 	if (chip->opp == NULL)
@@ -1031,24 +1064,75 @@ static int oplus_ufcs_cpa_switch_end(struct oplus_ufcs *chip)
 	return 0;
 }
 
-static const char *oplus_ufcs_get_err_type_str(enum ufcs_user_err_type type)
+const char *oplus_ufcs_get_err_type_str(enum ufcs_user_err_type type)
 {
 	if (type < UFCS_ERR_IBUS_LIMIT || type >= UFCS_ERR_MAX)
 		return "Inval";
 	return ufcs_user_err_type_str[type];
 }
 
-static void oplus_ufcs_push_err_info(struct oplus_ufcs *chip, enum ufcs_user_err_type type, int value)
+static int ufcs_debug_track = 0;
+module_param(ufcs_debug_track, int, 0644);
+MODULE_PARM_DESC(ufcs_debug_track, "ufcs debug track");
+#define TRACK_UPLOAD_COUNT_MAX			3
+#define TRACK_LOCAL_T_NS_TO_S_THD 		1000000000
+#define TRACK_DEVICE_ABNORMAL_UPLOAD_PERIOD 	(24 * 3600)
+int oplus_ufcs_track_upload_msg(struct oplus_ufcs *chip, char *ufcs_msg)
 {
+	struct oplus_mms *err_topic;
 	struct mms_msg *msg;
 	int rc;
+	static int upload_count = 0;
+	static int pre_upload_time = 0;
+	int curr_time;
+
+	if (!chip)
+		return -ENODEV;
+
+	curr_time = local_clock() / TRACK_LOCAL_T_NS_TO_S_THD;
+	if (curr_time - pre_upload_time > TRACK_DEVICE_ABNORMAL_UPLOAD_PERIOD)
+		upload_count = 0;
+
+	if (upload_count >= TRACK_UPLOAD_COUNT_MAX)
+		return -ENODEV;
+
+	pre_upload_time = local_clock() / TRACK_LOCAL_T_NS_TO_S_THD;
+
+	err_topic = oplus_mms_get_by_name("error");
+	if (!err_topic) {
+		chg_err("error topic not found\n");
+		return -ENODEV;
+	}
+
+	msg = oplus_mms_alloc_str_msg(
+		MSG_TYPE_ITEM, MSG_PRIO_MEDIUM, ERR_ITEM_UFCS, ufcs_msg);
+	if (msg == NULL) {
+		chg_err("alloc ufcs error msg error\n");
+		return -ENOMEM;
+	}
+
+	rc = oplus_mms_publish_msg_sync(err_topic, msg);
+	if (rc < 0) {
+		chg_err("publish ufcs error msg error, rc=%d\n", rc);
+		kfree(msg);
+	}
+	upload_count++;
+
+	return rc;
+}
+
+static void oplus_ufcs_track_upload_err_info(struct oplus_ufcs *chip, int err_type, int value)
+{
 	char *buf;
-	int i;
-	size_t index;
+	int i = 0;
+	size_t index = 0;
+
+	if (ufcs_debug_track)
+		err_type = ufcs_debug_track;
 
 	if (!is_err_topic_available(chip))
 		return;
-	if ((type == UFCS_ERR_ANTHEN_ERR) &&
+	if ((err_type == UFCS_ERR_ANTHEN_ERR) &&
 	    (chip->config.curr_max_ma <= UFCS_VERIFY_CURR_THR_MA))
 		return;
 
@@ -1056,36 +1140,46 @@ static void oplus_ufcs_push_err_info(struct oplus_ufcs *chip, enum ufcs_user_err
 	if (buf == NULL)
 		return;
 
-	index = scnprintf(buf, PAGE_SIZE, "$$err_reason@@%s$$value@@%d$$dev_info@@0x%llx"
-		"$$cable_info@@0x%llx$$emark_info@@0x%llx",
-		oplus_ufcs_get_err_type_str(type), value, chip->dev_info, chip->cable_info, chip->emark_info);
-	if (chip->pdo_num > 0)
-		index += scnprintf(buf + index, PAGE_SIZE, "$$pdo_info@@");
-	for (i = 0; i < chip->pdo_num; i++) {
-		if (i == chip->pdo_num - 1)
-			index += scnprintf(buf + index, PAGE_SIZE, "0x%llx", chip->pdo[i]);
-		else
-			index += scnprintf(buf + index, PAGE_SIZE, "0x%llx,", chip->pdo[i]);
-	}
+	chip->ufcs_err_type = err_type;
+	index = scnprintf(buf, PAGE_SIZE, "$$err_scene@@ufcs_err");
+	index += scnprintf(buf + index,
+		PAGE_SIZE - index, "$$err_reason@@%s$$value@@%d", track_ufcs_sw_error_str(err_type), value);
+	index += scnprintf(buf + index, PAGE_SIZE - index, "$$emark_imax@@%d$$power_imax@@%d$$power_cpa@@%d",
+		chip->emark_imax, chip->power_imax, oplus_cpa_protocol_get_power(chip->cpa_topic, CHG_PROTOCOL_UFCS));
+	index += scnprintf(buf + index, PAGE_SIZE - index,
+		"$$cable_type@@%s$$hw_ver@@%llu$$curr_max@@%llu$$vol_max@@%llu",
+		ufcs_get_oplus_emark_info_str(UFCS_OPLUS_VND_EMARK_INFO(chip->emark_info)),
+		UFCS_OPLUS_VND_EMARK_HW_VER(chip->emark_info),
+		UFCS_OPLUS_VND_EMARK_CURR_MAX(chip->emark_info),
+		UFCS_OPLUS_VND_EMARK_VOL_MAX(chip->emark_info));
 
 	if (chip->pie_num > 0)
-		index += scnprintf(buf + index, PAGE_SIZE, "$$pie_info@@");
-	for (i = 0; i < chip->pie_num; i++) {
-		if (i == chip->pie_num - 1)
-			index += scnprintf(buf + index, PAGE_SIZE, "0x%llx", chip->pie[i]);
-		else
-			index += scnprintf(buf + index, PAGE_SIZE, "0x%llx,", chip->pie[i]);
-	}
-	index += scnprintf(buf + index, PAGE_SIZE, "$$power_max@@%d",
-		oplus_cpa_protocol_get_power(chip->cpa_topic, CHG_PROTOCOL_UFCS));
+		index += scnprintf(buf + index, PAGE_SIZE - index, "$$power_info@@");
 
-	msg = oplus_mms_alloc_str_msg(MSG_TYPE_ITEM, MSG_PRIO_MEDIUM, ERR_ITEM_UFCS, buf);
-	kfree(buf);
-	rc = oplus_mms_publish_msg_sync(chip->err_topic, msg);
-	if (rc < 0) {
-		chg_err("publish usbtemp error msg error, rc=%d\n", rc);
-		kfree(msg);
+	for (i = 0; i < chip->pie_num; i++) {
+		if (UFCS_OPLUS_VND_POWER_INFO_TYPE(chip->pie[i]) == UFCS_OPLUS_POWER_INFO_UFCS) {
+			index += scnprintf(buf + index, PAGE_SIZE - index, "index=%llu,curr_max=%llu,vol_max=%llu,",
+				UFCS_OPLUS_VND_POWER_INFO_INDEX(chip->pie[i]),
+				UFCS_OPLUS_VND_POWER_INFO_CURR_MAX(chip->pie[i]),
+				UFCS_OPLUS_VND_POWER_INFO_VOL_MAX(chip->pie[i]));
+		}
 	}
+
+	index += scnprintf(buf + index, PAGE_SIZE - index, "$$oplus_id@@0x%llx$$dev_info@@0x%llx"
+		"$$cable_info@@0x%llx$$emark_info@@0x%llx", UFCS_DEVICE_INFO_HW_VER(chip->dev_info),
+		chip->dev_info, chip->cable_info, chip->emark_info);
+
+	if (chip->pdo_num > 0)
+		index += scnprintf(buf + index, PAGE_SIZE - index, "$$pdo_info@@");
+	for (i = 0; i < chip->pdo_num; i++) {
+		index += scnprintf(buf + index, PAGE_SIZE - index, "pdo[%d]: voltage[%llu-%llumV, step:%llumV], "
+			"current[%llu-%llumA, step:%llumA]", i,
+			 UFCS_OUTPUT_MODE_VOL_MIN(chip->pdo[i]), UFCS_OUTPUT_MODE_VOL_MAX(chip->pdo[i]),
+			 UFCS_OUTPUT_MODE_VOL_STEP(chip->pdo[i]), UFCS_OUTPUT_MODE_CURR_MIN(chip->pdo[i]),
+			 UFCS_OUTPUT_MODE_CURR_MAX(chip->pdo[i]), UFCS_OUTPUT_MODE_CURR_STEP(chip->pdo[i]));
+	}
+	oplus_ufcs_track_upload_msg(chip, buf);
+	kfree(buf);
 }
 
 static int oplus_ufcs_push_eis_status(struct oplus_ufcs *chip, int status)
@@ -1182,6 +1276,37 @@ static int oplus_ufcs_push_adapter_power(struct oplus_ufcs *chip, int power_mw)
 	return rc;
 }
 
+static int oplus_ufcs_track_set_fcl_info(struct device *dev, int batt_volt, int batt_curr, int batt_temp)
+{
+	int rc;
+	struct mms_msg *msg;
+	struct oplus_mms *err_topic = oplus_mms_get_by_name("error");
+
+	if (!err_topic)
+		return -ENODEV;
+
+	if (batt_volt)
+		msg = oplus_mms_alloc_str_msg(MSG_TYPE_ITEM,
+			MSG_PRIO_MEDIUM, ERR_ITEM_FCL_INFO, "one_time_full==%d,%d,%d",
+			batt_volt, batt_curr, batt_temp);
+	else
+		msg = oplus_mms_alloc_str_msg(MSG_TYPE_ITEM,
+			MSG_PRIO_MEDIUM, ERR_ITEM_FCL_INFO, "n_time_full=%d,%d,%d",
+			batt_volt, batt_curr, batt_temp);
+	if (msg == NULL) {
+		chg_err("alloc device id msg error\n");
+		return -ENOMEM;
+	}
+
+	rc = oplus_mms_publish_msg_sync(err_topic, msg);
+	if (rc < 0) {
+		chg_err("publish pcl info msg error, rc=%d\n", rc);
+		kfree(msg);
+	}
+
+	return rc;
+}
+
 __maybe_unused
 static int oplus_ufcs_handshake(struct oplus_ufcs *chip)
 {
@@ -1214,7 +1339,9 @@ static int oplus_ufcs_pdo_set(struct oplus_ufcs *chip, int vol_mv, int curr_ma)
 	}
 
 	rc = oplus_chg_ic_func(chip->ufcs_ic, OPLUS_IC_FUNC_UFCS_PDO_SET, vol_mv, curr_ma);
-	if (rc == 0) {
+	if (rc < 0 && chip->ufcs_online) {
+		oplus_ufcs_track_upload_err_info(chip, TRACK_UFCS_ERR_PDO_ERR, curr_ma);
+	} else if (rc == 0) {
 		chip->curr_set_ma = curr_ma;
 		chip->vol_set_mv = vol_mv;
 	}
@@ -1692,6 +1819,23 @@ static int oplus_ufcs_cp_set_ucp_disable(struct oplus_ufcs *chip, bool disable)
 }
 
 __maybe_unused
+static int oplus_ufcs_cp_ss_timeout_enable(struct oplus_ufcs *chip, bool enable)
+{
+	int rc = 0;
+
+	if (chip->cp_ic == NULL) {
+		chg_err("cp_ic is NULL\n");
+		return -ENODEV;
+	}
+	if (chip->ss_check || (chip->plc_status == PLC_STATUS_ENABLE))
+		return rc;
+
+	rc = oplus_chg_ic_func(chip->cp_ic, OPLUS_IC_FUNC_CP_SET_SSTIMEOUT_UCP_ENABLE, enable);
+	chip->ss_check = enable;
+	return rc;
+}
+
+__maybe_unused
 static int oplus_ufcs_cp_get_work_status(struct oplus_ufcs *chip, bool *start)
 {
 	int rc;
@@ -1926,10 +2070,12 @@ static bool oplus_ufcs_charge_allow_check(struct oplus_ufcs *chip)
 		vote(chip->ufcs_not_allow_votable, BATT_TEMP_VOTER, false, 0, false);
 	}
 
-	if (chip->ui_soc < chip->limits.ufcs_low_soc || chip->ui_soc > chip->high_soc)
+	if (chip->ui_soc < chip->limits.ufcs_low_soc || chip->ui_soc > chip->high_soc) {
 		vote(chip->ufcs_not_allow_votable, BATT_SOC_VOTER, true, 1, false);
-	else
+	} else {
 		vote(chip->ufcs_not_allow_votable, BATT_SOC_VOTER, false, 0, false);
+		chip->allow_check_soc = chip->ui_soc;
+	}
 
 	oplus_ufcs_charge_btb_allow_check(chip);
 
@@ -1980,6 +2126,7 @@ static void oplus_ufcs_votable_reset(struct oplus_ufcs *chip)
 	vote(chip->ufcs_curr_votable, PLC_VOTER, false, 0, false);
 	vote(chip->ufcs_curr_votable, IC_VOTER, false, 0, false);
 	vote(chip->ufcs_curr_votable, BATT_SOC_VOTER, false, 0, false);
+	vote(chip->ufcs_curr_votable, LIMIT_FCL_VOTER, false, 0, false);
 }
 
 static int oplus_ufcs_temp_cur_range_init(struct oplus_ufcs *chip)
@@ -2027,6 +2174,8 @@ static void oplus_ufcs_variables_early_init(struct oplus_ufcs *chip)
 	chip->cable_info = 0;
 	chip->pdo_num = 0;
 	chip->pie_num = 0;
+	chip->ss_check = false;
+	chip->fcl_trigger = false;
 	oplus_ufcs_set_ufcs_vid(chip, 0);
 }
 
@@ -2035,7 +2184,7 @@ static void oplus_ufcs_variables_init(struct oplus_ufcs *chip)
 	chip->timer.fastchg_timer = oplus_current_kernel_time();
 	chip->timer.temp_timer = oplus_current_kernel_time();
 	chip->timer.pdo_timer = oplus_current_kernel_time();
-	chip->timer.ibat_timer = oplus_current_kernel_time();
+	chip->timer.ibat_jiffies = jiffies;
 	if (!chip->oplus_ufcs_adapter) {
 		chip->timer.ufcs_max_time_ms = chip->limits.ufcs_timeout_third * 1000;
 		chip->need_preliminary_imp_check = false;
@@ -2056,6 +2205,7 @@ static void oplus_ufcs_variables_init(struct oplus_ufcs *chip)
 	chip->eis_status = EIS_STATUS_DISABLE;
 	chip->batt_alarm = 0;
 	chip->last_target_curr_ma = chip->target_curr_ma;
+	chip->allow_check_soc = chip->ui_soc;
 }
 
 static void oplus_ufcs_force_exit(struct oplus_ufcs *chip)
@@ -2075,6 +2225,7 @@ static void oplus_ufcs_force_exit(struct oplus_ufcs *chip)
 	chip->power_imax = 0;
 	oplus_ufcs_push_emark_power(chip, UFCS_POWER(chip->config.target_vbus_mv, 0));
 	oplus_ufcs_push_adapter_power(chip, UFCS_POWER(chip->config.target_vbus_mv, 0));
+	chip->curr_cc = 0;
 	oplus_ufcs_config_cp_watchdog(chip, UFCS_CP_WATCHDOG_DISABLE);
 	oplus_ufcs_cp_set_work_start(chip, false);
 	oplus_ufcs_exit_ufcs_mode(chip);
@@ -2094,6 +2245,7 @@ static void oplus_ufcs_force_exit(struct oplus_ufcs *chip)
 	if (is_disable_charger_vatable_available(chip))
 		vote(chip->chg_disable_votable, UFCS_VOTER, false, 0, false);
 	oplus_cpa_request_unlock(chip->cpa_topic, UFCS_VOTER);
+	oplus_ufcs_publish_test_mode(chip);
 }
 
 static void oplus_ufcs_soft_exit(struct oplus_ufcs *chip)
@@ -2107,6 +2259,7 @@ static void oplus_ufcs_soft_exit(struct oplus_ufcs *chip)
 	oplus_ufcs_cp_set_work_start(chip, false);
 	oplus_ufcs_exit_ufcs_mode(chip);
 	chip->handshake_ok = false;
+	chip->curr_cc = 0;
 	msleep(UFCS_STOP_DELAY_TIME);
 	oplus_ufcs_config_cp_watchdog(chip, UFCS_CP_WATCHDOG_DISABLE);
 	oplus_ufcs_cp_enable(chip, false);
@@ -2119,6 +2272,7 @@ static void oplus_ufcs_soft_exit(struct oplus_ufcs *chip)
 		vote(chip->wired_suspend_votable, UFCS_VOTER, false, 0, false);
 	if (is_disable_charger_vatable_available(chip))
 		vote(chip->chg_disable_votable, UFCS_VOTER, false, 0, false);
+	oplus_ufcs_publish_test_mode(chip);
 }
 
 static int oplus_ufcs_get_verify_data(struct oplus_ufcs *chip, int index)
@@ -2289,7 +2443,7 @@ static enum ufcs_power_imax oplus_ufcs_get_power_ability(struct oplus_ufcs *chip
 			}
 			if (chip->retention_state && chip->retention_exit_ufcs_flag == EXIT_HIGH_UFCS) {
 				rc = oplus_cpa_protocol_set_power(chip->cpa_topic, CHG_PROTOCOL_UFCS,
-					SUPPORT_THIRD_UFCS_POWER);
+					chip->config.ufcs_watt_third);
 				power_imax = UFCS_CURR_MAX_V0;
 			} else {
 				rc = oplus_cpa_protocol_set_power(chip->cpa_topic, CHG_PROTOCOL_UFCS, power_mw);
@@ -2346,6 +2500,8 @@ static int oplus_ufcs_deal_power_info(struct oplus_ufcs *chip)
 {
 	int rc;
 	enum oplus_chg_protocol_type type;
+	int power_mw;
+	int ibus_ma;
 
 	rc = oplus_chg_ufcs_get_power_info_ext(chip, chip->pie, UFCS_OPLUS_VND_POWER_INFO_MAX);
 	if (rc <= 0) {
@@ -2357,6 +2513,15 @@ static int oplus_ufcs_deal_power_info(struct oplus_ufcs *chip)
 	}
 	chip->power_imax = oplus_ufcs_get_power_ability(chip);
 
+	if (chip->keep_topic != NULL) {
+		power_mw = oplus_cpa_protocol_get_power(chip->cpa_topic, CHG_PROTOCOL_UFCS);
+		if (power_mw > 0) {
+			ibus_ma = power_mw * 1000 / chip->config.target_vbus_mv;
+			chg_info("ibus_ma=%d, power_mw=%d\n", ibus_ma, power_mw);
+			if (ibus_ma < chip->power_imax)
+				chip->power_imax = ibus_ma;
+		}
+	}
 	if (chip->power_imax > 0)
 		vote(chip->ufcs_curr_votable, ADAPTER_IMAX_VOTER, true, chip->power_imax, false);
 
@@ -2445,6 +2610,52 @@ static void oplus_ufcs_sub_btb_connnect_check(struct oplus_ufcs *chip)
 	}
 }
 
+static int oplus_ufcs_get_start_curr_min(struct oplus_ufcs *chip)
+{
+	if (chip->oplus_ufcs_adapter)
+		return UFCS_START_DEF_CURR_MA_OPLUS;
+	else
+		return UFCS_START_DEF_CURR_MA_THIRD;
+}
+
+static bool oplus_ufcs_check_ufcs_continue(struct oplus_ufcs *chip)
+{
+	if (chip->config.curr_max_ma <= UFCS_VERIFY_CURR_THR_MA && !chip->retention_topic) {
+		if (!oplus_cpa_protocol_check_enable(chip->cpa_topic, CHG_PROTOCOL_VOOC))
+			return true;
+		chg_info("Not support high power UFCS, switch SVOOC");
+		return false;
+	}
+	return true;
+}
+
+static int oplus_ufcs_deal_third_power_info(struct oplus_ufcs *chip)
+{
+	int power_mw = 0;
+	int rc = 0;
+	int project_power = 0;
+
+	if (NULL == chip)
+		return -EINVAL;
+
+	power_mw = chip->config.target_vbus_mv * chip->adapter_max_curr / 1000;
+
+	project_power = chip->third_curve_target_vbus_mv * chip->third_curve_target_ibus_ma / 1000;
+
+	if (!project_power)
+		project_power = UFCS_POWER_TYPE_V0;
+
+	power_mw = min(power_mw, project_power);
+	rc = oplus_cpa_protocol_set_power(chip->cpa_topic, CHG_PROTOCOL_UFCS, power_mw);
+	if (rc < 0) {
+		chg_err("can't set ufcs protocol power data\n");
+		return -EINVAL;
+	}
+
+	chg_info("third power set %d mw.\n", power_mw);
+	return 0;
+}
+
 static void oplus_ufcs_switch_check_work(struct work_struct *work)
 {
 	struct delayed_work *dwork = to_delayed_work(work);
@@ -2527,6 +2738,7 @@ static void oplus_ufcs_switch_check_work(struct work_struct *work)
 	if (oplus_chg_ufcs_is_test_mode(chip)) {
 		chg_info("test mode\n");
 		oplus_ufcs_set_online(chip, true);
+		oplus_ufcs_publish_test_mode(chip);
 		return;
 	}
 
@@ -2539,11 +2751,8 @@ static void oplus_ufcs_switch_check_work(struct work_struct *work)
 	if (UFCS_DEVICE_INFO_IC_VENDOR(chip->dev_info) == 0) {
 		if (UFCS_DEVICE_INFO_DEV_VENDOR(chip->dev_info) == UFCS_OPLUS_DEV_ID) {
 			oplus_ufcs_set_ufcs_vid(chip, UFCS_OPLUS_DEV_ID);
-			if (chip->config.curr_max_ma <= UFCS_VERIFY_CURR_THR_MA &&
-				!chip->retention_topic) {
-				chg_info("Not support high power UFCS, switch SVOOC");
+			if (!oplus_ufcs_check_ufcs_continue(chip))
 				goto next;
-			}
 			if (unlikely(!chip->auth_data_ok)) {
 				chg_err("auth data not ready");
 			} else if (chip->adapter_verify_fail_flag && chip->retention_state) {
@@ -2553,7 +2762,6 @@ static void oplus_ufcs_switch_check_work(struct work_struct *work)
 				rc = oplus_ufcs_verify_adapter(chip, 1, chip->auth_data, UFCS_VERIFY_AUTH_DATA_SIZE);
 				if (rc < 0) {
 					chg_err("adapter verify error, rc=%d\n", rc);
-					oplus_ufcs_push_err_info(chip, UFCS_ERR_ANTHEN_ERR, 0);
 					goto next;
 				} else if (!!rc) {
 					chg_info("adapter verify pass\n");
@@ -2562,7 +2770,7 @@ static void oplus_ufcs_switch_check_work(struct work_struct *work)
 					chg_err("adapter verify fail\n");
 					if (chip->retention_exit_ufcs_flag != EXIT_THIRD_UFCS)
 						chip->adapter_verify_fail_flag = true;
-					oplus_ufcs_push_err_info(chip, UFCS_ERR_ANTHEN_ERR, 0);
+					oplus_ufcs_track_upload_err_info(chip, TRACK_UFCS_ERR_AUTHER_ERR, 0);
 					goto next;
 				}
 			}
@@ -2614,11 +2822,17 @@ static void oplus_ufcs_switch_check_work(struct work_struct *work)
 	}
 	if (!pdo_ok) {
 		chg_err("The pdo range of the current adapter does not support UFCS charging\n");
-		oplus_ufcs_push_err_info(chip, UFCS_ERR_PDO_ERR, 0);
+		oplus_ufcs_track_upload_err_info(chip, TRACK_UFCS_ERR_PDO_ERR, 0);
 		goto err;
 	}
 	vote(chip->ufcs_curr_votable, BASE_MAX_VOTER, true, max_curr, false);
 	oplus_ufcs_push_adapter_power(chip, UFCS_POWER(chip->config.target_vbus_mv, max_curr));
+
+	if (!chip->oplus_ufcs_adapter) {
+		rc = oplus_ufcs_deal_third_power_info(chip);
+		if (rc < 0)
+                        goto err;
+	}
 
 /* TODO
 	rc = oplus_ufcs_get_cable_info(chip, &chip->cable_info);
@@ -2674,7 +2888,7 @@ static void oplus_ufcs_switch_check_work(struct work_struct *work)
 	pdo_vol = UFCS_OUTPUT_MODE_VOL_MIN(chip->pdo[0]) > UFCS_START_DEF_VOL_MV ?
 		  UFCS_OUTPUT_MODE_VOL_MIN(chip->pdo[0]) : UFCS_START_DEF_VOL_MV;
 	pdo_vol = pdo_vol > UFCS_START_MAX_VOL_MV ? UFCS_START_MAX_VOL_MV : pdo_vol;
-	rc = oplus_ufcs_pdo_set(chip, pdo_vol, UFCS_START_DEF_CURR_MA);
+	rc = oplus_ufcs_pdo_set(chip, pdo_vol, oplus_ufcs_get_start_curr_min(chip));
 	if (rc < 0) {
 		chg_err("pdo set error, rc=%d\n", rc);
 		goto err;
@@ -2722,6 +2936,7 @@ static int oplus_ufcs_charge_start(struct oplus_ufcs *chip)
 	int target_vbus, update_size, req_vol;
 	int cp_vin, cp_vout;
 	const char temp_region[] = "temp_region";
+	const char allow_soc[] = "allow_soc";
 	int batt_num;
 	int i;
 
@@ -2804,6 +3019,7 @@ static int oplus_ufcs_charge_start(struct oplus_ufcs *chip)
 					else
 						chip->strategy = chip->third_curve_strategy;
 					oplus_chg_strategy_set_process_data(chip->strategy, temp_region, chip->ufcs_temp_cur_range);
+					oplus_chg_strategy_set_process_data(chip->strategy, allow_soc, chip->allow_check_soc);
 					rc = oplus_chg_strategy_init(chip->strategy);
 					if (rc < 0) {
 						chg_err("strategy_init error, not support ufcs fast charge\n");
@@ -2824,7 +3040,7 @@ static int oplus_ufcs_charge_start(struct oplus_ufcs *chip)
 					}
 
 					if (chip->start_retry_count > 0) {
-						oplus_ufcs_push_err_info(chip, UFCS_ERR_STARTUP_FAIL,
+						oplus_ufcs_track_upload_err_info(chip, TRACK_UFCS_ERR_CP_ENABLE,
 							chip->start_retry_count);
 					}
 					chip->start_retry_count = 0;
@@ -2835,7 +3051,7 @@ static int oplus_ufcs_charge_start(struct oplus_ufcs *chip)
 						chip->target_vbus_mv = chip->config.target_vbus_mv;
 					else
 						chip->target_vbus_mv = chip->vol_set_mv;
-					rc = oplus_ufcs_pdo_set(chip, chip->target_vbus_mv, UFCS_START_DEF_CURR_MA);
+					rc = oplus_ufcs_pdo_set(chip, chip->target_vbus_mv, oplus_ufcs_get_start_curr_min(chip));
 					if (rc < 0) {
 						chg_err("pdo set error, rc=%d\n", rc);
 						return rc;
@@ -2849,7 +3065,8 @@ static int oplus_ufcs_charge_start(struct oplus_ufcs *chip)
 				chg_err("cp not work, retry=%d\n", chip->start_retry_count);
 			}
 			if (chip->start_retry_count >= UFCS_START_RETAY_MAX) {
-				oplus_ufcs_push_err_info(chip, UFCS_ERR_STARTUP_FAIL, chip->start_retry_count + 1);
+				oplus_ufcs_track_upload_err_info(
+					chip, TRACK_UFCS_ERR_CP_ENABLE, chip->start_retry_count + 1);
 				chip->start_retry_count = 0;
 				chip->start_check = false;
 				oplus_ufcs_cp_set_work_start(chip, false);
@@ -2922,6 +3139,7 @@ update_vol:
 					chip->startup_retry_times++;
 				} else {
 					chg_info("stop ufcs");
+					oplus_ufcs_track_upload_err_info(chip, TRACK_UFCS_ERR_STARTUP_FAIL, cp_vin);
 					return -EFAULT;
 				}
 			}
@@ -2937,12 +3155,12 @@ update_vol:
 	chg_info("cp_vin=%d, target_vbus=%d, update_size=%d, req_vol=%d\n",
 		 cp_vin, target_vbus, update_size, req_vol);
 
-	rc = oplus_ufcs_cp_set_iin(chip, UFCS_START_DEF_CURR_MA);
+	rc = oplus_ufcs_cp_set_iin(chip, oplus_ufcs_get_start_curr_min(chip));
 	if (rc < 0) {
 		chg_err("set cp input current error, rc=%d\n", rc);
 		return rc;
 	}
-	rc = oplus_ufcs_pdo_set(chip, req_vol, UFCS_START_DEF_CURR_MA);
+	rc = oplus_ufcs_pdo_set(chip, req_vol, oplus_ufcs_get_start_curr_min(chip));
 	if (rc < 0) {
 		chg_err("pdo set error, rc=%d\n", rc);
 		return rc;
@@ -3793,37 +4011,46 @@ static bool oplus_ufcs_btb_temp_check(struct oplus_ufcs *chip)
 			chg_err("btb[%d] or usb[%d] or mos[%d] temp over\n",
 				btb_temp, usb_temp, cp_temp);
 			if (btb_temp >= UFCS_BTB_TEMP_MAX)
-				oplus_ufcs_push_err_info(chip, UFCS_ERR_BTB_OVER, btb_temp);
+				oplus_ufcs_track_upload_err_info(chip, TRACK_UFCS_ERR_BTB_OVER, btb_temp);
 			else if (cp_temp >= UFCS_CP_TEMP_MAX)
-				oplus_ufcs_push_err_info(chip, UFCS_ERR_MOS_OVER, cp_temp);
+				oplus_ufcs_track_upload_err_info(chip, TRACK_UFCS_ERR_MOS_OVER, cp_temp);
 			else
-				oplus_ufcs_push_err_info(chip, UFCS_ERR_USBTEMP_OVER, usb_temp);
+				oplus_ufcs_track_upload_err_info(chip, TRACK_UFCS_ERR_USBTEMP_OVER, usb_temp);
 		}
 	} else {
 		temp_over_count = 0;
 	}
 
+	if (ufcs_debug_track) {
+		chg_info(" %d\n", ufcs_debug_track);
+		oplus_ufcs_track_upload_err_info(chip, TRACK_UFCS_ERR_USBTEMP_OVER, usb_temp);
+		ufcs_debug_track = 0;
+	}
 	return btb_status;
 }
 
-#define UFCS_IBAT_LOW_MIN	2000
-#define UFCS_IBAT_LOW_MIN_SINGLE	3000
+#define UFCS_IBAT_LOW_MIN 2000
+#define UFCS_IBAT_LOW_MIN_SINGLE 3000
+#define UFCS_IBAT_UCP_CNT (7 / UFCS_UPDATE_IBAT_TIME) /* 7s */
+#define UFCS_UCP_SS_IBUS_MIN 600
 static void oplus_ufcs_check_ibat_safety(struct oplus_ufcs *chip)
 {
-	struct timespec ts_current;
 	union mms_msg_data data = { 0 };
 	int ibat;
 	int chg_ith;
 	int rc;
 	int ibat_low_th = (oplus_gauge_get_batt_num() == 1) ? UFCS_IBAT_LOW_MIN_SINGLE : UFCS_IBAT_LOW_MIN;
+	int ibus = 0;
 
-#define UFCS_IBAT_LOW_CNT	4
 #define UFCS_IBAT_HIGH_CNT	8
 
-	ts_current = oplus_current_kernel_time();
-	if ((ts_current.tv_sec - chip->timer.ibat_timer.tv_sec) < UFCS_UPDATE_IBAT_TIME)
+	if (time_is_after_jiffies(chip->timer.ibat_jiffies + (unsigned long)(UFCS_UPDATE_IBAT_TIME * HZ)))
 		return;
-	chip->timer.ibat_timer = ts_current;
+	chip->timer.ibat_jiffies = jiffies;
+	ibus = UFCS_SOURCE_INFO_CURR(chip->src_info);
+
+	if (ibus > UFCS_UCP_SS_IBUS_MIN)
+		oplus_ufcs_cp_ss_timeout_enable(chip, true);
 
 	if (!is_gauge_topic_available(chip)) {
 		chg_err("gauge topic not found\n");
@@ -3846,7 +4073,7 @@ static void oplus_ufcs_check_ibat_safety(struct oplus_ufcs *chip)
 		chip->count.ibat_high++;
 		if (chip->count.ibat_high >= UFCS_IBAT_HIGH_CNT) {
 			vote(chip->ufcs_disable_votable, IBAT_OVER_VOTER, true, 1, false);
-			oplus_ufcs_push_err_info(chip, UFCS_ERR_IBAT_OVER, ibat);
+			oplus_ufcs_track_upload_err_info(chip, TRACK_UFCS_ERR_IBAT_OVER, ibat);
 			return;
 		}
 	} else {
@@ -3858,9 +4085,9 @@ static void oplus_ufcs_check_ibat_safety(struct oplus_ufcs *chip)
 
 	if (ibat > ibat_low_th) {
 		chip->count.ibat_low++;
-		if (chip->count.ibat_low >= UFCS_IBAT_LOW_CNT) {
+		if (chip->count.ibat_low > UFCS_IBAT_UCP_CNT) {
 			vote(chip->ufcs_disable_votable, IBAT_OVER_VOTER, true, 1, false);
-			oplus_ufcs_push_err_info(chip, UFCS_ERR_IBAT_OVER, ibat);
+			oplus_ufcs_track_upload_err_info(chip, TRACK_UFCS_ERR_IBAT_OVER, ibat);
 			return;
 		}
 	} else {
@@ -3892,7 +4119,7 @@ static void oplus_ufcs_check_temp(struct oplus_ufcs *chip)
 		if (chip->count.btb_high >= UFCS_BTB_OV_CNT) {
 			chip->count.btb_high = 0;
 			vote(chip->ufcs_disable_votable, BTB_TEMP_OVER_VOTER, true, 1, false);
-			oplus_ufcs_push_err_info(chip, UFCS_ERR_BTB_OVER, 0);
+			oplus_ufcs_track_upload_err_info(chip, TRACK_UFCS_ERR_BTB_OVER, 0);
 			if (is_wired_icl_votable_available(chip))
 				vote(chip->wired_icl_votable, BTB_TEMP_OVER_VOTER, true,
 				     BTB_TEMP_OVER_MAX_INPUT_CUR, true);
@@ -3930,15 +4157,15 @@ static void oplus_ufcs_check_temp(struct oplus_ufcs *chip)
 				if (chip->count.tfg_over >= UFCS_TFG_OV_CNT) {
 					chip->count.tfg_over = 0;
 					vote(chip->ufcs_disable_votable, TFG_VOTER, true, 1, false);
-					oplus_ufcs_push_err_info(chip, UFCS_ERR_TFG_OVER, batt_temp);
+					oplus_ufcs_track_upload_err_info(chip, TRACK_UFCS_ERR_TFG_OVER, batt_temp);
 				}
 			} else if (batt_temp < chip->limits.ufcs_removed_bat_decidegc) {
-				chg_err("ufcs tfg < -39°\n");
+				chg_err("ufcs tfg < -39\n");
 				chip->count.tfg_over++;
 				if (chip->count.tfg_over >= UFCS_FG_CONTACT_CNT) {
 					chip->count.tfg_over = 0;
 					vote(chip->ufcs_not_allow_votable, BATT_TEMP_VOTER, true, 1, false);
-					oplus_ufcs_push_err_info(chip, UFCS_ERR_TFG_OVER, batt_temp);
+					oplus_ufcs_track_upload_err_info(chip, TRACK_UFCS_ERR_TFG_OVER, batt_temp);
 				}
 			} else {
 				chip->count.tfg_over = 0;
@@ -3947,6 +4174,7 @@ static void oplus_ufcs_check_temp(struct oplus_ufcs *chip)
 	}
 }
 
+#define BCC_CURRENT_MIN_STEP		(500 / 100)
 static void oplus_ufcs_check_bcc_curr(struct oplus_ufcs *chip, struct puc_strategy_ret_data *data)
 {
 	int bcc_min_curr, bcc_max_curr, bcc_exit_curr;
@@ -3984,7 +4212,7 @@ static void oplus_ufcs_check_bcc_curr(struct oplus_ufcs *chip, struct puc_strate
 	if ((bcc_min_curr - UFCS_BCC_CURRENT_MIN) < (bcc_exit_curr / UFCS_BATT_CURR_TO_BCC_CURR))
 		bcc_min_curr = bcc_exit_curr / UFCS_BATT_CURR_TO_BCC_CURR;
 	else
-		bcc_min_curr = bcc_min_curr - UFCS_BCC_CURRENT_MIN;
+		bcc_min_curr = ((bcc_min_curr - UFCS_BCC_CURRENT_MIN) / BCC_CURRENT_MIN_STEP) * BCC_CURRENT_MIN_STEP;
 
 	chip->bcc.bcc_min_curr = bcc_min_curr;
 	chip->bcc.bcc_max_curr = bcc_max_curr;
@@ -4120,7 +4348,8 @@ static void oplus_ufcs_set_plc_curr(struct oplus_ufcs *chip)
 
 static void oplus_ufcs_imp_check(struct oplus_ufcs *chip)
 {
-	int curr;
+	int curr = 0;
+	int pre_curr;
 
 #define UFCS_PRELIMINARY_IMP_CHEKC_CNT		10
 #define UFCS_ADSP_STATEMACHINE_PERIOD_DEFAULT	0
@@ -4134,6 +4363,7 @@ static void oplus_ufcs_imp_check(struct oplus_ufcs *chip)
 		return;
 	}
 
+	pre_curr = get_client_vote(chip->ufcs_curr_votable, IMP_VOTER);
 	curr = oplus_imp_uint_get_allow_curr(chip->imp_uint);
 	if (curr < 0) {
 		chg_err("can't get ufcs channel impedance current limite, exit ufcs charging\n");
@@ -4141,12 +4371,14 @@ static void oplus_ufcs_imp_check(struct oplus_ufcs *chip)
 	} else if (curr == 0) {
 		chg_err("ufcs channel impedance is too high, exit ufcs charging\n");
 		vote(chip->ufcs_disable_votable, IMP_VOTER, true, 1, false);
-		oplus_ufcs_push_err_info(chip, UFCS_ERR_IMP, 0);
 	} else {
 		vote(chip->ufcs_curr_votable, IMP_VOTER, true, curr, false);
 	}
 
-	if (chip->curr_set_ma == UFCS_PRELIMINARY_IMP_CHEKC_CURR
+	if ((pre_curr != curr || curr <= 0) && curr < chip->curr_set_ma)
+		oplus_ufcs_track_upload_err_info(chip, TRACK_UFCS_ERR_R_COOLDOWN, curr);
+
+	if (chip->curr_set_ma == UFCS_PRELIMINARY_IMP_CHECK_CURR
 	    && chip->need_preliminary_imp_check) {
 		if (chip->preliminary_imp_check_cnt > UFCS_PRELIMINARY_IMP_CHEKC_CNT) {
 			chip->need_preliminary_imp_check = false;
@@ -4216,6 +4448,7 @@ static void oplus_ufcs_check_ibus_curr(struct oplus_ufcs *chip)
 				OPLUS_UFCS_CURRENT_LIMIT_2A);
 			vote(chip->ufcs_curr_votable, IBUS_OVER_VOTER, true, OPLUS_UFCS_CURRENT_LIMIT_2A, false);
 			chip->count.ibus_over = 0;
+			oplus_ufcs_track_upload_err_info(chip, TRACK_UFCS_ERR_IBUS_LIMIT, ibus);
 		}
 	} else {
 		chip->count.ibus_over = 0;
@@ -4291,6 +4524,121 @@ static void oplus_ufcs_check_slow_chg_curr(struct oplus_ufcs *chip, struct puc_s
 	vote(chip->ufcs_curr_votable, SLOW_CHG_VOTER, (slow_chg_current == 0) ? false : true, slow_chg_current, false);
 }
 
+static void oplus_ufcs_get_full_vth(struct oplus_ufcs *chip, int *hw_vth, int *sw_vth)
+{
+        int tbat = chip->shell_temp;
+
+	if (!chip->oplus_ufcs_adapter)
+		*hw_vth = chip->limits.ufcs_full_normal_hw_vbat_third;
+	else
+		*hw_vth = chip->limits.ufcs_full_normal_hw_vbat;
+
+	if (tbat < chip->limits.ufcs_cool_temp) {
+		if (!chip->oplus_ufcs_adapter)
+			*sw_vth = chip->limits.ufcs_full_cool_sw_vbat_third;
+		else
+			*sw_vth = chip->limits.ufcs_full_cool_sw_vbat;
+	} else if (chip->limits.ufcs_normal_high_temp != -EINVAL && tbat > chip->limits.ufcs_normal_high_temp) {
+		*sw_vth = chip->limits.ufcs_full_warm_vbat;
+	} else {
+		if (!chip->oplus_ufcs_adapter)
+			*sw_vth = chip->limits.ufcs_full_normal_sw_vbat_third;
+		else
+			*sw_vth = chip->limits.ufcs_full_normal_sw_vbat;
+	}
+}
+
+static int oplus_ufcs_set_fcl_curr(struct oplus_ufcs *chip)
+{
+	int rc = 0;
+	int ibus_ma = 0, ifg = 0, ibat = 0;
+	int vbat_fcl = 0, vbat_fg = 0, vbat_cp = 0, vbat_r = 0;
+	int sw_vth = 0, hw_vth = 0;
+	int ibat_limit = 0, fcl_limit = 0;
+	int vb_offset = 0, vbat_offset = 0;
+	int curr_dec = 0, min_curr = 0;
+	bool hw_status = false;
+	static int limit_cnts = 0;
+	union mms_msg_data data = { 0 };
+#define ROUND_DOWN(a, n) (((a) / (n)) * (n))
+#define FCL_LIMIT_CNTS 3
+
+	if (!chip->fcl_support)
+	    return rc;
+
+	rc = oplus_mms_get_item_data(chip->gauge_topic, GAUGE_ITEM_CURR, &data, true);
+	if (rc < 0) {
+		chg_err("can't get ibat, rc=%d\n", rc);
+		vote(chip->ufcs_disable_votable, NO_DATA_VOTER, true, 1, false);
+		return rc;
+	}
+	ifg = -data.intval;
+	ibat = abs(ifg);
+
+	rc = oplus_ufcs_cp_get_iin(chip, &ibus_ma);
+	if (rc >= 0 && ibus_ma > 0)
+		ibat = ibus_ma * chip->cp_ratio;
+
+	oplus_gauge_get_vb_offset(chip->gauge_topic, &vb_offset);
+	rc = oplus_mms_get_item_data(chip->gauge_topic, GAUGE_ITEM_VOL_FCL, &data, true);
+	if (rc >= 0)
+		vbat_fcl = data.intval;
+
+	rc = oplus_mms_get_item_data(chip->gauge_topic, GAUGE_ITEM_VOL_MAX, &data, true);
+	if (rc >= 0)
+		vbat_fg = data.intval;
+
+	rc = oplus_ufcs_cp_get_vout(chip, &vbat_cp);
+	if (rc < 0)
+		vbat_cp = 0;
+
+	if (vbat_fcl) {
+		vbat_offset = vbat_fcl - (ifg * vb_offset / 1000);
+		vbat_r = max(vbat_offset, vbat_fg);
+	} else if (vbat_cp) {
+		vbat_offset = vbat_cp - (ibus_ma * vb_offset / 1000);
+		if (is_support_parallel_battery(chip->gauge_topic) == PARALLEL_CONNECT_TYPE)
+			vbat_r = max(vbat_offset, vbat_fg);
+		else
+			vbat_r = vbat_offset;
+	} else {
+		vbat_r = vbat_fg;
+	}
+	oplus_ufcs_get_full_vth(chip, &hw_vth, &sw_vth);
+
+	if (chip->fcl_trigger) {
+		limit_cnts++;
+		if (limit_cnts > FCL_LIMIT_CNTS && chip->curr_set_ma < chip->target_curr_ma) {
+			limit_cnts = 0;
+			chip->fcl_trigger = false;
+		}
+		return 0;
+	}
+
+	chip->fcl_trigger = oplus_gauge_get_fcl_curr(
+		hw_vth, sw_vth, vbat_r, &curr_dec, &min_curr, &hw_status);
+
+	if (chip->fcl_trigger && chip->cp_ratio) {
+		ibat_limit = ibat / chip->cp_ratio - curr_dec;
+		fcl_limit = ibat_limit > min_curr ?
+			ibat_limit : min_curr;
+		if (hw_status)
+			oplus_ufcs_track_set_fcl_info(chip->dev, vbat_r, ibat, chip->shell_temp);
+		else
+			oplus_ufcs_track_set_fcl_info(chip->dev, 0, 0, 0);
+		chg_info(" [%d, %d][%d, %d, %d][%d]\n", ibat, ibus_ma, vbat_r, vbat_fcl, vbat_cp, vb_offset);
+
+		fcl_limit = ROUND_DOWN(fcl_limit, 50);
+		if (fcl_limit)
+			vote(chip->ufcs_curr_votable, LIMIT_FCL_VOTER, true,
+				max(fcl_limit, oplus_ufcs_get_start_curr_min(chip)), false);
+		else
+			vote(chip->ufcs_curr_votable, LIMIT_FCL_VOTER, false, 0, false);
+	}
+
+	return 0;
+}
+
 static void oplus_ufcs_protection_check(struct oplus_ufcs *chip, struct puc_strategy_ret_data *data)
 {
 	int rc;
@@ -4347,7 +4695,7 @@ static void oplus_ufcs_monitor_work(struct work_struct *work)
 	if (!chip->ufcs_charging) {
 		rc = oplus_ufcs_charge_start(chip);
 		if (rc < 0) {
-			if (chip->ufcs_online) {
+			if (chip->ufcs_online && !chip->prot_crash) {
 				chg_info("rc=%d, goto next\n", rc);
 				goto next;
 			} else {
@@ -4355,6 +4703,7 @@ static void oplus_ufcs_monitor_work(struct work_struct *work)
 				goto exit;
 			}
 		}
+		oplus_ufcs_cp_watchdog_reset(chip);
 		delay = rc;
 	} else {
 		rc = oplus_ufcs_get_batt_temp_curr(chip);
@@ -4380,6 +4729,7 @@ static void oplus_ufcs_monitor_work(struct work_struct *work)
 		oplus_ufcs_set_cool_down_curr(chip, chip->cool_down);
 		oplus_ufcs_set_batt_bal_curr(chip);
 		oplus_ufcs_check_slow_chg_curr(chip, &data);
+		oplus_ufcs_set_fcl_curr(chip);
 		oplus_ufcs_set_plc_curr(chip);
 		oplus_ufcs_protection_check(chip, &data);
 		if (get_client_vote(chip->ufcs_disable_votable, CHG_FULL_VOTER) > 0) {
@@ -4387,17 +4737,18 @@ static void oplus_ufcs_monitor_work(struct work_struct *work)
 			switch_to_ffc = true;
 			goto exit;
 		}
-		if (chip->ufcs_not_allow || chip->ufcs_disable) {
-			chg_info("ufcs charge not allow or disable, exit ufcs mode\n");
-			goto exit;
-		}
 		vote(chip->ufcs_curr_votable, STEP_VOTER, true, data.target_ibus, false);
 		oplus_ufcs_set_soc_current(chip);
 
-		if (chip->curr_set_ma == UFCS_PRELIMINARY_IMP_CHEKC_CURR
+		if (chip->curr_set_ma == UFCS_PRELIMINARY_IMP_CHECK_CURR
 		    && chip->need_preliminary_imp_check) {
 			delay = UFCS_PRELIMINARY_IMP_TIME_MS;
 		}
+	}
+
+	if (chip->ufcs_not_allow || chip->ufcs_disable) {
+		chg_info("ufcs charge not allow or disable, exit ufcs mode\n");
+		goto exit;
 	}
 
 	if (chip->wired_online)
@@ -4442,31 +4793,28 @@ enum {
 	OPLUS_UFCS_CURR_UPDATE_V11 = 3000,
 };
 
-static int oplus_ufcs_get_current_cc(struct oplus_ufcs *chip)
+static void oplus_ufcs_get_current_cc(struct oplus_ufcs *chip)
 {
 	int curr_set, update_size;
-	curr_set = chip->curr_set_ma;
-	if (curr_set > chip->target_curr_ma) {
+	if (chip->vol_set_mv < chip->config.target_vbus_mv && chip->curr_cc)
+		curr_set = chip->curr_cc;
+	else
+		curr_set = chip->curr_set_ma;
+	if (curr_set > (chip->target_curr_ma + OPLUS_UFCS_CURR_UPDATE_V6)) {
 		if (abs(curr_set - chip->target_curr_ma) >= OPLUS_UFCS_CURR_UPDATE_V10)
 			update_size = OPLUS_UFCS_CURR_UPDATE_V10;
 		else if (abs(curr_set - chip->target_curr_ma) >= OPLUS_UFCS_CURR_UPDATE_V8)
 			update_size = OPLUS_UFCS_CURR_UPDATE_V8;
 		else if (abs(curr_set - chip->target_curr_ma) >= OPLUS_UFCS_CURR_UPDATE_V7)
 			update_size = OPLUS_UFCS_CURR_UPDATE_V7;
-		else if (abs(curr_set - chip->target_curr_ma) >= OPLUS_UFCS_CURR_UPDATE_V6)
-			update_size = OPLUS_UFCS_CURR_UPDATE_V6;
-		else if (abs(curr_set - chip->target_curr_ma) >= OPLUS_UFCS_CURR_UPDATE_V4)
-			update_size = OPLUS_UFCS_CURR_UPDATE_V4;
 		else
-			update_size = OPLUS_UFCS_CURR_UPDATE_V1;
+			update_size = OPLUS_UFCS_CURR_UPDATE_V6;
 		curr_set -= update_size;
 		if (curr_set < chip->target_curr_ma)
 			curr_set = chip->target_curr_ma;
 	} else if (curr_set < chip->target_curr_ma) {
-		if (abs(curr_set - chip->target_curr_ma) >= OPLUS_UFCS_CURR_UPDATE_V6)
-			update_size = OPLUS_UFCS_CURR_UPDATE_V6;
-		else if (abs(curr_set - chip->target_curr_ma) >= OPLUS_UFCS_CURR_UPDATE_V4)
-			update_size = OPLUS_UFCS_CURR_UPDATE_V4;
+		if (abs(curr_set - chip->target_curr_ma) >= OPLUS_UFCS_CURR_UPDATE_V3)
+			update_size = OPLUS_UFCS_CURR_UPDATE_V3;
 		else
 			update_size = OPLUS_UFCS_CURR_UPDATE_V1;
 		curr_set += update_size;
@@ -4475,8 +4823,7 @@ static int oplus_ufcs_get_current_cc(struct oplus_ufcs *chip)
 	} else {
 		curr_set = chip->target_curr_ma;
 	}
-
-	return curr_set;
+	chip->curr_cc = curr_set;
 }
 
 
@@ -4617,7 +4964,7 @@ static void oplus_ufcs_current_work(struct work_struct *work)
 	struct delayed_work *dwork = to_delayed_work(work);
 	struct oplus_ufcs *chip =
 		container_of(dwork, struct oplus_ufcs, current_work);
-	int curr_cc = 0, curr_set = 0;
+	int curr_set = 0;
 	int delay_time_ms = UFCS_CURR_NO_CHANGE_UPDATE_DELAY;
 	int rc = 0;
 
@@ -4627,35 +4974,39 @@ static void oplus_ufcs_current_work(struct work_struct *work)
 		return;
 
 	oplus_ufcs_check_current_low(chip);
-	curr_cc = oplus_ufcs_get_current_cc(chip);
+	oplus_ufcs_get_current_cc(chip);
 	oplus_ufcs_volt_update_check(chip);
-	if ((chip->plc_status == PLC_STATUS_ENABLE) && curr_cc < PLC_IBUS_MAX) {
+
+	if (chip->oplus_ufcs_adapter) {
+		if  (chip->plc_status != PLC_STATUS_ENABLE || chip->curr_cc >= PLC_IBUS_MAX) {
+			chip->target_vbus_mv = chip->config.target_vbus_mv;
+			curr_set = chip->curr_cc;
+			/* stay at 4A temporarily to preliminary-imp check */
+			if (chip->need_preliminary_imp_check
+				&& chip->curr_set_ma == UFCS_PRELIMINARY_IMP_CHECK_CURR) {
+				if (get_client_vote(chip->ufcs_curr_votable, LIMIT_FCL_VOTER) > 0)
+					curr_set = chip->target_curr_ma;
+				else
+					curr_set = chip->curr_set_ma;
+			}
+			delay_time_ms = UFCS_CURR_CHANGE_UPDATE_DELAY;
+		}
+	} else {
+		curr_set = min(chip->target_curr_ma, get_client_vote(chip->ufcs_curr_votable, BASE_MAX_VOTER));
+	}
+
+	if ((chip->plc_status == PLC_STATUS_ENABLE) && curr_set < PLC_IBUS_MAX) {
 		if (chip->vol_set_mv == chip->config.target_vbus_mv) {
 			chip->target_vbus_mv = UFCS_SOURCE_INFO_VOL(chip->src_info) + UFCS_THIRD_IBUS_PLC_THLD;
 		}
 		oplus_ufcs_cp_set_ucp_disable(chip, true);
 		curr_set = PLC_IBUS_MAX;
-	} else {
-		if (chip->oplus_ufcs_adapter) {
-			chip->target_vbus_mv = chip->config.target_vbus_mv;
-			curr_set = curr_cc;
-			/* stay at 4A temporarily to preliminary-imp check */
-			if (chip->need_preliminary_imp_check
-				&& chip->curr_set_ma == UFCS_PRELIMINARY_IMP_CHEKC_CURR) {
-				curr_set = chip->curr_set_ma;
-			}
-			if (curr_set != chip->curr_set_ma)
-				delay_time_ms = UFCS_CURR_CHANGE_UPDATE_DELAY;
-			else
-				delay_time_ms = UFCS_CURR_NO_CHANGE_UPDATE_DELAY;
-		} else {
-			curr_set = min(chip->target_curr_ma, get_client_vote(chip->ufcs_curr_votable, BASE_MAX_VOTER));
-		}
-		if (curr_set <= PLC_IBUS_DEFAULT)
-			curr_set = PLC_IBUS_DEFAULT;
+	} else if (curr_set <= PLC_IBUS_DEFAULT) {
+		curr_set = PLC_IBUS_DEFAULT;
 	}
 
-	chg_info("[%d, %d][%d, %d, %d, %d]\n", curr_set, chip->target_vbus_mv, curr_cc, chip->target_curr_ma, chip->curr_set_ma, chip->vol_set_mv);
+	chg_info("[%d, %d][%d, %d, %d, %d]\n", curr_set, chip->target_vbus_mv, chip->curr_cc, chip->target_curr_ma,
+		chip->curr_set_ma, chip->vol_set_mv);
 
 	if ((chip->target_vbus_mv != chip->vol_set_mv) || (curr_set != chip->curr_set_ma)) {
 		rc = oplus_ufcs_cp_set_iin(chip, curr_set);
@@ -4968,7 +5319,6 @@ static void oplus_ufcs_eis_work(struct work_struct *work)
 	union mms_msg_data msg_data = { 0 };
 	static unsigned int get_src_info_timer = 0;
 	int rc;
-	int pdo_vol;
 	int vchg;
 
 	oplus_mms_get_item_data(chip->comm_topic, COMM_ITEM_EIS_STATUS, &msg_data, false);
@@ -4976,6 +5326,9 @@ static void oplus_ufcs_eis_work(struct work_struct *work)
 	if (eis_status == EIS_STATUS_HIGH_CURRENT) {
 		if (chip->eis_status == EIS_STATUS_PREPARE) {
 			chg_err("<EIS>request adapter output 9V2A\n");
+			/*Reset this variable to prevent the situation where the requested voltage */
+			/*and current are the same and no request is sent.*/
+			chip->curr_set_ma = 0;
 			rc = oplus_ufcs_pdo_set(chip, UFCS_EIS_VOL_MV, UFCS_EIS_CURR_MA);
 			if (rc < 0) {
 				chg_err("pdo set error, rc=%d\n", rc);
@@ -4997,15 +5350,6 @@ static void oplus_ufcs_eis_work(struct work_struct *work)
 			vote(chip->wired_suspend_votable, UFCS_VOTER, true, 1, false);
 		if (is_disable_charger_vatable_available(chip))
 			vote(chip->chg_disable_votable, UFCS_VOTER, false, 0, false);
-
-		pdo_vol = UFCS_OUTPUT_MODE_VOL_MIN(chip->pdo[0]) > UFCS_START_DEF_VOL_MV ?
-			  UFCS_OUTPUT_MODE_VOL_MIN(chip->pdo[0]) : UFCS_START_DEF_VOL_MV;
-		pdo_vol = pdo_vol > UFCS_START_MAX_VOL_MV ? UFCS_START_MAX_VOL_MV : pdo_vol;
-		rc = oplus_ufcs_pdo_set(chip, pdo_vol, UFCS_START_DEF_CURR_MA);
-		if (rc < 0) {
-			chg_err("pdo set error, rc=%d\n", rc);
-			goto err;
-		}
 
 		schedule_delayed_work(&chip->monitor_work, 0);
 		return;
@@ -5306,8 +5650,19 @@ static void oplus_ufcs_cpa_subs_callback(struct mms_subscribe *subs,
 			oplus_mms_get_item_data(chip->cpa_topic, id, &data,
 						false);
 			chip->cpa_current_type = data.intval;
-			if (chip->cpa_current_type == CHG_PROTOCOL_UFCS)
-				schedule_delayed_work(&chip->switch_check_work, 0);
+			/* Add work delay for BC1.2 check, for the Protocol-retention 1.0 may
+			   cause switching to the UFCS error when BC1.2 is not ready. */
+			/* Todo: revert this submission when Protocol-retention 2.0 has been
+			   imported */
+			if (chip->cpa_current_type == CHG_PROTOCOL_UFCS) {
+				oplus_mms_get_item_data(chip->wired_topic, WIRED_ITEM_REAL_CHG_TYPE,
+							&data, false);
+				if (data.intval != OPLUS_CHG_USB_TYPE_UNKNOWN)
+					schedule_delayed_work(&chip->switch_check_work, 0);
+				else
+					schedule_delayed_work(&chip->switch_check_work,
+						msecs_to_jiffies(WAIT_BC1P2_GET_TYPE));
+			}
 			break;
 		case CPA_ITEM_TIMEOUT:
 			oplus_mms_get_item_data(chip->cpa_topic, id, &data,
@@ -5512,10 +5867,10 @@ static void oplus_ufcs_subscribe_gauge_topic(struct oplus_mms *topic,
 		chip->batt_auth = !!data.intval;
 	}
 
-	if (!chip->batt_hmac || !chip->batt_auth) {
-		vote(chip->ufcs_disable_votable, NON_STANDARD_VOTER, true, 1,
-		     false);
-	}
+	chg_info("hmac=%d, authenticate=%d\n", chip->batt_hmac, chip->batt_auth);
+	vote(chip->ufcs_disable_votable, NON_STANDARD_VOTER, !chip->batt_hmac || !chip->batt_auth, 0, false);
+
+	oplus_gauge_get_fcl_support(chip->gauge_topic, &chip->fcl_support);
 
 	vote(chip->ufcs_boot_votable, GAUGE_TOPIC_VOTER, false, 0, false);
 }
@@ -5536,7 +5891,7 @@ static void oplus_ufcs_retention_disconnect_work(struct work_struct *work)
 
 	if (!chip->irq_plugin && chip->retention_state &&
 		!chip->adapter_check_third_ufcs && chip->adapter_verify_fail_flag) {
-		oplus_cpa_protocol_set_power(chip->cpa_topic, CHG_PROTOCOL_UFCS, SUPPORT_THIRD_UFCS_POWER);
+		oplus_cpa_protocol_set_power(chip->cpa_topic, CHG_PROTOCOL_UFCS, chip->config.ufcs_watt_third);
 		oplus_cpa_request(chip->cpa_topic, CHG_PROTOCOL_UFCS);
 		chip->adapter_check_third_ufcs = true;
 		chg_info("add ufcs to request list\n");
@@ -5546,8 +5901,8 @@ static void oplus_ufcs_retention_disconnect_work(struct work_struct *work)
 	chip->connect_error_count = data.intval;
 	if (chip->connect_error_count > CONNECT_ERROR_COUNT_LEVEL &&
 		chip->cpa_current_type == CHG_PROTOCOL_UFCS) {
-		if (chip->retention_ufcs_power > SUPPORT_THIRD_UFCS_POWER && chip->retention_oplus_adapter) {
-			oplus_cpa_protocol_set_power(chip->cpa_topic, CHG_PROTOCOL_UFCS, SUPPORT_THIRD_UFCS_POWER);
+		if (chip->retention_ufcs_power > chip->config.ufcs_watt_third && chip->retention_oplus_adapter) {
+			oplus_cpa_protocol_set_power(chip->cpa_topic, CHG_PROTOCOL_UFCS, chip->config.ufcs_watt_third);
 			oplus_cpa_request(chip->cpa_topic, CHG_PROTOCOL_UFCS);
 			oplus_ufcs_force_exit(chip);
 			oplus_cpa_switch_end(chip->cpa_topic, CHG_PROTOCOL_UFCS);
@@ -5836,6 +6191,16 @@ static void oplus_ufcs_subscribe_plc_topic(struct oplus_mms *topic,
 		chg_err("register ufcs plc protocol error");
 }
 
+#if IS_ENABLED(CONFIG_OPLUS_CHG_STATE_KEEP)
+static void oplus_ufcs_subscribe_keep_topic(struct oplus_mms *topic,
+					    void *prv_data)
+{
+	struct oplus_ufcs *chip = prv_data;
+
+	chip->keep_topic = topic;
+}
+#endif
+
 static int oplus_ufcs_update_online(struct oplus_mms *mms,
 				    union mms_msg_data *data)
 {
@@ -6046,6 +6411,54 @@ static int oplus_ufcs_update_ufcs_vid(struct oplus_mms *mms,
 	return 0;
 }
 
+static int oplus_ufcs_update_ufcs_err_type(
+	struct oplus_mms *mms, union mms_msg_data *data)
+{
+	struct oplus_ufcs *chip;
+	int err_type = 0;
+
+	if (mms == NULL) {
+		chg_err("topic is NULL\n");
+		return -EINVAL;
+	}
+
+	if (data == NULL) {
+		chg_err("data is NULL\n");
+		return -EINVAL;
+	}
+
+	chip = oplus_mms_get_drvdata(mms);
+	if (chip)
+		err_type = chip->ufcs_err_type;
+
+	data->intval = err_type;
+	return 0;
+}
+
+static int oplus_ufcs_update_test_mode(
+	struct oplus_mms *mms, union mms_msg_data *data)
+{
+	struct oplus_ufcs *chip;
+	bool test_mode = false;
+
+	if (mms == NULL) {
+		chg_err("topic is NULL\n");
+		return -EINVAL;
+	}
+
+	if (data == NULL) {
+		chg_err("data is NULL\n");
+		return -EINVAL;
+	}
+
+	chip = oplus_mms_get_drvdata(mms);
+	if (chip != NULL && chip->ufcs_online)
+		test_mode = oplus_chg_ufcs_is_test_mode(chip);
+
+	data->intval = test_mode;
+	return 0;
+}
+
 static void oplus_ufcs_topic_update(struct oplus_mms *mms, bool publish)
 {
 }
@@ -6119,6 +6532,20 @@ static struct mms_item oplus_ufcs_item[] = {
 	{
 		.desc = {
 			.item_id = UFCS_ITEM_ADAPTER_POWER,
+		}
+	},
+	{
+		.desc = {
+			.item_id = UFCS_ITEM_ERR_TYPE,
+			.update = oplus_ufcs_update_ufcs_err_type,
+		}
+	},
+	{
+		.desc = {
+			.item_id = UFCS_ITEM_TEST_MODE,
+			.update = oplus_ufcs_update_test_mode,
+			.dead_thr_enable = true,
+			.dead_zone_thr = 1,
 		}
 	},
 };
@@ -6220,6 +6647,9 @@ static void oplus_ufcs_ic_reg_callback(struct oplus_chg_ic_dev *ic, void *data, 
 	oplus_mms_wait_topic("batt_bal", oplus_ufcs_subscribe_batt_bal_topic, chip);
 	oplus_mms_wait_topic("retention", oplus_ufcs_subscribe_retention_topic, chip);
 	oplus_mms_wait_topic("plc", oplus_ufcs_subscribe_plc_topic, chip);
+#if IS_ENABLED(CONFIG_OPLUS_CHG_STATE_KEEP)
+	oplus_mms_wait_topic("state_keep", oplus_ufcs_subscribe_keep_topic, chip);
+#endif
 	return;
 
 topic_reg_err:
@@ -6870,6 +7300,14 @@ static int oplus_ufcs_parse_dt(struct oplus_ufcs *chip)
 	chip->lift_vbus_use_cpvout = of_property_read_bool(node, "oplus,lift_vbus_use_cpvout");
 	chg_info("lift_vbus_use_cpvout:%d\n", chip->lift_vbus_use_cpvout);
 
+	rc = of_property_read_u32(node, "oplus,ufcs_watt_third",
+				  &config->ufcs_watt_third);
+	if (rc < 0) {
+		chg_err("get oplus,ufcs_watt_third property error, rc=%d\n",
+			rc);
+		config->ufcs_watt_third = SUPPORT_THIRD_UFCS_POWER;
+	}
+
 	(void)oplus_ufcs_parse_charge_strategy(chip);
 	(void)oplus_ufcs_parse_low_curr_full_curves(chip);
 
@@ -7164,7 +7602,11 @@ static ssize_t oplus_ufcs_dev_write(struct file *filp, const char __user *buf,
 
 static const struct file_operations oplus_ufcs_dev_fops = {
 	.owner			= THIS_MODULE,
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+	.llseek			= noop_llseek,
+#else
 	.llseek			= no_llseek,
+#endif
 	.write			= oplus_ufcs_dev_write,
 	.read			= oplus_ufcs_dev_read,
 	.open			= oplus_ufcs_dev_open,
@@ -7231,7 +7673,6 @@ static int oplus_ufcs_event_notifier_call(struct notifier_block *nb, unsigned lo
 	case UFCS_NOTIFY_ERR_FLAG:
 		chip->err_flag = *((unsigned int *)v);
 		chg_info("err_flag=0x%x\n", chip->err_flag);
-		schedule_work(&chip->err_flag_push_work);
 		break;
 	case UFCS_NOTIFY_FIFO_OVERFLOW:
 		schedule_work(&chip->fifo_overflow_push_work);
@@ -7322,7 +7763,7 @@ static int oplus_plat_ufcs_notify_reg(struct oplus_ufcs *chip)
 }
 
 #if IS_ENABLED(CONFIG_OPLUS_DYNAMIC_CONFIG_CHARGER)
-#include "config/dynamic_cfg/oplus_ufcs_cfg.c"
+#include "config/dynamic_cfg/oplus_ufcs_cfg.h"
 #endif
 
 #define LCF_NAME_LENGTH 32
@@ -7336,8 +7777,6 @@ static int oplus_ufcs_parse_lcf_strategy_dt(struct oplus_ufcs *chip)
 
 	chip->oplus_lcf_num = 0;
 	for_each_child_of_node(chip->dev->of_node, child_node) {
-		if (!child_node)
-			continue;
 		if (strncmp(child_node->name, "ufcs_oplus_lcf_strategy", strlen("ufcs_oplus_lcf_strategy")) == 0)
 			chip->oplus_lcf_num++;
 	}
@@ -7423,6 +7862,44 @@ static int oplus_ufcs_parse_lcf_strategy_dt(struct oplus_ufcs *chip)
 	return rc;
 }
 
+#define THIRD_MAX_POWER_DATA_LENGTH 5
+static int oplus_ufcs_get_third_max_power(struct oplus_ufcs *chip, struct device_node *node)
+{
+	int rc;
+	struct device_node *soc_node;
+	int data[THIRD_MAX_POWER_DATA_LENGTH] = { 0 };
+
+	if (node == NULL) {
+		chg_err("node is NULL\n");
+		rc = -ENODEV;
+		goto exit;
+	}
+
+	soc_node = of_get_child_by_name(node, "strategy_soc_range_min");
+	if (!soc_node) {
+		chg_err("can't find strategy_soc_range_mid node\n");
+		rc = -ENODEV;
+		goto exit;
+	}
+
+	rc = of_property_read_u32_array(
+			soc_node, "strategy_temp_normal_high",
+			(u32 *)data, THIRD_MAX_POWER_DATA_LENGTH);
+	if (rc < 0) {
+		chg_err("read strategy_temp_normal_high property error, rc=%d\n", rc);
+		goto exit;
+	}
+	chip->third_curve_target_vbus_mv = data[0];
+	chip->third_curve_target_ibus_ma = data[2];
+
+	chg_info("third_curve_target_vbus_mv=%d, third_curve_target_ibus_ma=%d\n",
+			chip->third_curve_target_vbus_mv, chip->third_curve_target_ibus_ma);
+
+	return 0;
+exit:
+	return rc;
+}
+
 static int oplus_ufcs_probe(struct platform_device *pdev)
 {
 	struct oplus_ufcs *chip;
@@ -7505,6 +7982,10 @@ static int oplus_ufcs_probe(struct platform_device *pdev)
 		rc = -EFAULT;
 		goto third_startegy_err;
 	}
+	rc = oplus_ufcs_get_third_max_power(chip, startegy_node);
+	if (rc < 0)
+		goto third_startegy_err;
+
 	startegy_node = of_get_child_by_name(oplus_get_node_by_type(pdev->dev.of_node), "ufcs_charge_oplus_strategy");
 	if (startegy_node == NULL) {
 		chg_err("ufcs_charge_oplus_strategy not found\n");
@@ -7582,7 +8063,11 @@ imp_node_init_err:
 	return rc;
 }
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+static void oplus_ufcs_remove(struct platform_device *pdev)
+#else
 static int oplus_ufcs_remove(struct platform_device *pdev)
+#endif
 {
 	struct oplus_ufcs *chip = platform_get_drvdata(pdev);
 	int i;
@@ -7643,7 +8128,9 @@ static int oplus_ufcs_remove(struct platform_device *pdev)
 		oplus_chg_strategy_release(chip->temperature_strategy);
 	devm_kfree(&pdev->dev, chip);
 
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 	return 0;
+#endif
 }
 
 static const struct of_device_id oplus_ufcs_match[] = {
@@ -7738,10 +8225,12 @@ int oplus_ufcs_get_ufcs_power(struct oplus_mms *mms)
 	}
 
 	chip = oplus_mms_get_drvdata(mms);
+	if (IS_ERR_OR_NULL(chip->cpa_topic))
+		return UFCS_POWER_TYPE_UNKOWN;
 	if (!chip->oplus_ufcs_adapter)
-		return UFCS_POWER_TYPE_V0;
+		return oplus_cpa_protocol_get_power(chip->cpa_topic, CHG_PROTOCOL_UFCS) / 1000;
 
-	cpa_power = oplus_cpa_protocol_get_max_power(chip->cpa_topic) / 1000;
+	cpa_power = oplus_cpa_protocol_get_max_power_by_type(chip->cpa_topic, CHG_PROTOCOL_UFCS) / 1000;
 	power_result = oplus_ufcs_imax_covert_power(min(chip->emark_imax, chip->power_imax), chip->config.target_vbus_mv);
 	if (cpa_power && power_result > cpa_power)
 		power_result = cpa_power;

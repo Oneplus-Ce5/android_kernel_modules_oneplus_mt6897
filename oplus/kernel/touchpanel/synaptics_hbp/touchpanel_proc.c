@@ -247,30 +247,7 @@ static int baseline_autotest_open(struct inode *inode, struct file *file)
 	return single_open(file, tp_auto_test_read_func, PDE_DATA(inode));
 }
 
-static ssize_t baseline_autotest_write(struct file *file,
-		const char __user *buffer, size_t count, loff_t *ppos)
-{
-	struct syna_tcm *tcm = PDE_DATA(file_inode(file));
-	int value = 0;
-	char buf[4] = {0};
-
-	if (!tcm) {
-		return count;
-	}
-
-	tp_copy_from_user(buf, sizeof(buf), buffer, count, 4);
-
-	if (kstrtoint(buf, 10, &value)) {
-		TP_INFO(tcm->tp_index, "%s: kstrtoint error\n", __func__);
-		return count;
-	}
-
-	TP_INFO(tcm->tp_index, "%s %d\n", __func__, value);
-	tcm->com_test_data.raw_cap_restriction = value;
-	return count;
-}
-
-DECLARE_PROC_OPS(tp_auto_test_proc_fops, baseline_autotest_open, seq_read, baseline_autotest_write, single_release);
+DECLARE_PROC_OPS(tp_auto_test_proc_fops, baseline_autotest_open, seq_read, NULL, single_release);
 
 
 
@@ -288,7 +265,30 @@ static int tp_auto_test_result_open(struct inode *inode, struct file *file)
 	return single_open(file, tp_auto_test_result_read, PDE_DATA(inode));
 }
 
-DECLARE_PROC_OPS(tp_auto_test_result_fops, tp_auto_test_result_open, seq_read, NULL, single_release);
+static ssize_t baseline_autotest_write(struct file *file,
+		const char __user *buffer, size_t count, loff_t *ppos)
+{
+	int value = 0;
+	char buf[4] = {0};
+	struct touchpanel_data *ts = PDE_DATA(file_inode(file));
+
+	if (!ts) {
+		return count;
+	}
+
+	tp_copy_from_user(buf, sizeof(buf), buffer, count, 4);
+
+	if (kstrtoint(buf, 10, &value)) {
+		TP_INFO(ts->tp_index, "%s: kstrtoint error\n", __func__);
+		return count;
+	}
+
+	TP_INFO(ts->tp_index, "%s %d\n", __func__, value);
+	ts->com_test_data.raw_cap_restriction = value;
+	return count;
+}
+
+DECLARE_PROC_OPS(tp_auto_test_result_fops, tp_auto_test_result_open, seq_read, baseline_autotest_write, single_release);
 
 
 /*proc/touchpanel/framework_mode*/
@@ -1451,95 +1451,6 @@ static int main_register_open(struct inode *inode, struct file *file)
 }
 
 DECLARE_PROC_OPS(tp_main_register_proc_fops, main_register_open, seq_read, NULL, single_release);
-
-/*proc/touchpanel/debug_info/snr*/
-static ssize_t proc_snr_write(struct file *file, const char __user *buf, size_t count, loff_t *lo)
-{
-	struct syna_tcm  *tcm = PDE_DATA(file_inode(file));
-	int value = 0, i = 0;
-	char buffer[4] = {0};
-
-	if (!tcm) {
-		return count;
-	}
-
-	if (!tcm->snr_read_support) {
-		return count;
-	}
-
-	if (count > 2) {
-		return count;
-	}
-
-	tp_copy_from_user(buffer, sizeof(buffer), buf, count, 2);
-
-	if (kstrtoint(buffer, 10, &value)) {
-		TP_INFO(tcm->tp_index, "%s: kstrtoint error\n", __func__);
-		return count;
-	}
-
-	if (value == 1)  {
-		for (i = 0; i < MAX_FINGER_NUM; i++) {
-			tcm->snr[i].doing = !!value;
-		}
-	} else {
-		TPD_DEBUG("invalid content: '%s', length = %zd\n", buf, count);
-	}
-
-	TPD_INFO("%s, %d : snr write doing = %d.\n", __func__, __LINE__,  tcm->snr[0].doing);
-	return count;
-}
-
-#define SNR_NODE_READ_TIMES 100
-static int tp_baseline_snr_read_func(struct seq_file *s, void *v)
-{
-	struct syna_tcm *tcm = s->private;
-	struct debug_info_proc_operations *debug_info_ops = NULL;
-
-	if (!tcm)
-		return 0;
-
-	if (!tcm->snr_read_support) {
-		return 0;
-	}
-
-	debug_info_ops = (struct debug_info_proc_operations *)(tcm->debug_info_ops);
-
-	if (!debug_info_ops) {
-		TPD_INFO("%s, %d debug_info_ops == NULL\n", __func__, __LINE__);
-		return 0;
-	}
-	if (!debug_info_ops->delta_snr_read) {
-		seq_printf(s, "Not support baseline snr proc node\n");
-		return 0;
-	}
-
-	if (tcm->tcm_dev->is_sleep) {
-		seq_printf(s, "Not in resume over state\n");
-		return 0;
-	}
-
-	if (s->size <= (PAGE_SIZE * 2)) {
-		s->count = s->size;
-		return 0;
-	}
-
-	mutex_lock(&tcm->mutex);
-	if (debug_info_ops->delta_snr_read) {
-		debug_info_ops->delta_snr_read(s, tcm, SNR_NODE_READ_TIMES);
-	}
-
-	mutex_unlock(&tcm->mutex);
-
-	return 0;
-}
-
-static int proc_snr_open(struct inode *inode, struct file *file)
-{
-	return single_open(file, tp_baseline_snr_read_func, PDE_DATA(inode));
-}
-
-DECLARE_PROC_OPS(proc_snr_ops, proc_snr_open, seq_read, proc_snr_write, NULL);
 #endif
 
 /*******Part5:Register node Function  Area********************/
@@ -1626,7 +1537,6 @@ static int init_debug_info_proc(struct syna_tcm *tcm,
 			"health_monitor", 0666, NULL, &tp_health_monitor_proc_fops, tcm, false,
 			tcm->health_monitor_support
 		},
-		{"snr", 0666, NULL, &proc_snr_ops, tcm, false, tcm->snr_read_support},/* show snr record interface*/
 #endif
 	};
 

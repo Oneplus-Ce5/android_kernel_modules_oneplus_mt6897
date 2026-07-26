@@ -347,7 +347,8 @@ int oplus_display_panel_set_pwm_turbo_switch_onepulse(struct drm_crtc *crtc, uns
 				comp->funcs->io_cmd(comp, cmdq_handle, DSI_SET_HPWM_PULSE_BL, &oplus_display_brightness);
 			}
 		} else {
-			if (!strcmp(panel_name, "panel_ab946_p_3_a0020_dsi_cmd") || !strcmp(panel_name, "panel_ab948_p_7_a0020_dsi_cmd")) {
+			if (!strcmp(panel_name, "panel_ab946_p_3_a0020_dsi_cmd") || !strcmp(panel_name, "panel_ab948_p_7_a0020_dsi_cmd")
+				|| !strcmp(panel_name, "panel_ab946_p_3_a0020_dsi_cmd_bcp")) {
 				if (en) {
 					pulse_flg = true;
 					pwm_params->pwm_pul_cmd_id = PWM_SWITCH_18TO1;

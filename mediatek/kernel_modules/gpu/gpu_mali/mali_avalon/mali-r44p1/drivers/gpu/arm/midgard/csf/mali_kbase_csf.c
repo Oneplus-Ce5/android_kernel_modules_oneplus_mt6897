@@ -765,6 +765,12 @@ int kbase_csf_queue_bind(struct kbase_context *kctx, union kbase_ioctl_cs_queue_
 		goto out;
 	}
 
+	if (queue->user_io_addr != NULL) {
+		dev_err(kctx->kbdev->dev, "Queue with stale user_io address: %pK",
+			(void *)queue->user_io_addr);
+		goto out;
+	}
+
 	if (group->run_state == KBASE_CSF_GROUP_TERMINATED)
 		goto out;
 
@@ -1262,6 +1268,7 @@ static int create_queue_group(struct kbase_context *const kctx,
 			group->faulted = false;
 			group->cs_unrecoverable = false;
 			group->reevaluate_idle_status = false;
+			group->idle_on_stop = false;
 
 			group->csg_reg = NULL;
 			group->csg_reg_bind_retries = 0;

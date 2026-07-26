@@ -7857,8 +7857,13 @@ void wlanInitFeatureOptionImpl(struct ADAPTER *prAdapter, uint8_t *pucKey)
 	INIT_UINT(prWifiVar->fgDisRoaming, "DisRoaming", 0);
 	INIT_UINT(prWifiVar->fgDisGTKCipherCheck, "DisGTKCipherCheck", 1);
 	INIT_UINT(prWifiVar->fgDisSecurityCheck, "DisSecurityCheck", 1);
+	INIT_UINT(prWifiVar->ucAllowBtmReqMode, "AllowBtmReqMode", 0xff);
 	INIT_UINT(prWifiVar->u4RejectBtmReqReason, "RejectBtmReqReason", 0);
 	INIT_UINT(prWifiVar->fgRoamByBTO, "RoamByBTO", 0);
+	INIT_UINT(prWifiVar->fgRoamingReport, "RoamingReport", FEATURE_ENABLED);
+	#ifdef OPLUS_WLAN_BUG_STABILITY
+	INIT_UINT(prWifiVar->ucRelaxBtmLimit, "RelaxBtmLimit", 0);
+	#endif /* OPLUS_WLAN_BUG_STABILITY */
 	INIT_UINT(prWifiVar->fgDisDriverRoaming,
 		"DisDriverRoaming", 0);
 	INIT_UINT(prWifiVar->u4AisRoamingNumber,
@@ -7907,6 +7912,12 @@ void wlanInitFeatureOptionImpl(struct ADAPTER *prAdapter, uint8_t *pucKey)
 	INIT_UINT(prWifiVar->u4PerfMonTpTh[8], "PerfMonLv9", 2000);
 	INIT_UINT(prWifiVar->u4PerfMonTpTh[9], "PerfMonLv10", 3500);
 
+#if CFG_SUPPORT_RX_NAPI
+	/* unit: s */
+	INIT_UINT(prWifiVar->u4NapiScheduleTimeout, "NapiScheduleTimeout", 60);
+	INIT_UINT(prWifiVar->fgNapiScheduleAeeEn, "NapiScheduleAeeEn",
+		  FEATURE_DISABLED);
+#endif
 #if CFG_NAPI_DELAY
 	/* unit: Mbps */
 	INIT_UINT(prWifiVar->u4NapiDelayTputTh, "NapiDelayTputTh", 200);

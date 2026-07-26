@@ -1257,6 +1257,8 @@ static int oplus_ofp_set_lhbm_pressed_icon(struct drm_panel *panel, void *dsi_dr
 
 		panel_send_pack_hs_cmd(dsi_drv, gamma_compensation, 2, cb, handle);
 
+		oplus_display_panel_set_pwm_pulse_bl(dsi_drv, cb, handle, oplus_display_brightness);
+
 		if (oplus_display_brightness > 0x521) {
 			lhbm_pressed_icon_cmd = lhbm_pressed_icon_on_cmd_dc;
 			reg_count = sizeof(lhbm_pressed_icon_on_cmd_dc) / sizeof(struct LCM_setting_table);

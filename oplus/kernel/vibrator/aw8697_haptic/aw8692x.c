@@ -38,6 +38,10 @@
 #include "haptic_hv.h"
 #include "haptic_hv_reg.h"
 
+#ifdef CONFIG_HAPTIC_FEEDBACK_MODULE
+#include "haptic_feedback.h"
+#endif
+
 const uint8_t aw8692x_reg_list[AW8692X_REG_SUM] = {
 	AW8692X_REG_RSTCFG,
 	AW8692X_REG_SYSST,
@@ -1014,6 +1018,9 @@ static int aw8692x_get_irq_state(struct aw_haptic *aw_haptic)
 
 	if (reg_val & AW8692X_BIT_SYSINT_UVLI) {
 		aw8692x_op_clean_status(aw_haptic);
+#ifdef CONFIG_HAPTIC_FEEDBACK_MODULE
+		(void)oplus_haptic_track_uvlo(HAPTIC_UVLO_MODE_TRACK, reg_val, "aw8692x_enter_uvlo_mode");
+#endif
 		aw_dev_err("%s: chip uvlo int error\n",
 			   __func__);
 	}

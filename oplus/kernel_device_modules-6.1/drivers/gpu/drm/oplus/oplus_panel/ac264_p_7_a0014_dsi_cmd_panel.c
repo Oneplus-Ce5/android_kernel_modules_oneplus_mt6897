@@ -1346,7 +1346,7 @@ static int panel_doze_disable(struct drm_panel *panel, void *dsi, dcs_write_gce 
 	if (temp_seed_mode)
 		panel_set_seed(dsi, cb, handle, temp_seed_mode);
 	OFP_INFO("send aod off cmd\n");
-	atomic_set(&esd_pending, 0);
+
 	return 0;
 }
 

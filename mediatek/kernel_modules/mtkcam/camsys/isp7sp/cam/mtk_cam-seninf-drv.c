@@ -4085,6 +4085,12 @@ int mtk_cam_seninf_get_csi_irq_status(struct v4l2_subdev *sd, struct v4l2_ctrl *
 	int ret = 0;
 	struct seninf_ctx *ctx = sd_to_ctx(sd);
 
+	struct seninf_core *core = ctx->core;
+
+	if (!ctx->streaming || !ctx->csi_streaming || core->refcnt == 0) {
+		dev_info(ctx->dev, "CSI_RX%d stream off or runtime_suspend\n", ctx->port);
+		return 0;
+	}
 	ret = pm_runtime_get_sync(ctx->dev);
 	if (ret < 0){
 		dev_err(ctx->dev, "%s: failed to get runtime sync\n", __func__);

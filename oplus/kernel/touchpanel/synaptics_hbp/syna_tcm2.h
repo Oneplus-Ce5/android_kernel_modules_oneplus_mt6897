@@ -68,9 +68,6 @@
 #define SIG_UNDER_WATER 47
 #define SIG_FINGER_UP   48
 
-#define PAGESIZE 512
-#define MAX_FINGER_NUM 10
-
 /*#define TP_NAME_SIZE_MAX 25*/
 /*
 #define MAX_FW_NAME_LENGTH        60
@@ -389,11 +386,6 @@ enum daemon_states {
 
 	/* terminate and exit the application */
 	STATE_TERMINATE,
-};
-
-enum FingerprintEnableBit {
-    FINGERPIRNT_SCREEN_OFF_ENABLE_BIT = 0,
-    FINGERPIRNT_SCREEN_ON_ENABLE_BIT,
 };
 
 #if defined(ENABLE_HELPER)
@@ -770,14 +762,12 @@ struct syna_tcm {
 
 	bool health_monitor_support;                        /*health_monitor is used*/
 	struct monitor_data    monitor_data;                /*health monitor data*/
-	struct touchpanel_snr   snr[MAX_FINGER_NUM];        /*snr data*/
 
 	bool stats_upload_support;
 	bool exception_upload_support;
 	struct exception_data    exception_data;            /*exception_data monitor data*/
 
 	bool fingerprint_not_report_in_suspend;
-	bool syna_screenon_fingerprint_mode;
 	/* fifo to pass the data to userspace */
 	unsigned int fifo_remaining_frame;
 	struct list_head frame_fifo_queue;

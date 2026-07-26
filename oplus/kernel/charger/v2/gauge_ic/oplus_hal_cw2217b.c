@@ -168,7 +168,7 @@ static int battery_spec_obtaining(struct cw_battery *cw_bat);
 static int battery_type_check(struct cw_battery *cw_bat);
 static int cw2217_parse_dt(struct cw_battery *cw_bat)
 {
-	struct device_node *node = cw_bat->dev->of_node;
+	struct device_node *node = oplus_get_node_by_type(cw_bat->dev->of_node);
 	int rc = 0;
 	int length = 0;
 	char config_profile_name[128] = {0};
@@ -598,7 +598,7 @@ static int config_battery_profile_switch(struct cw_battery *cw_bat, unsigned cha
 		}
 	}
 
-	return ret;
+	return i;
 }
 
 static int update_flag_and_soc_intterrupt_value(struct cw_battery *cw_bat)
@@ -659,7 +659,7 @@ CW_EXECUTE_CMD_RETRY:
 		return ret;
 	}
 
-	if (cw_bat->debug_force_cw_err || i != SIZE_OF_PROFILE) {
+	if (cw_bat->debug_force_cw_err || ret != SIZE_OF_PROFILE) {
 		retry_times++;
 		chg_err("Failed at [%d, %d]\n", reg_val, retry_times);
 		if (retry_times < CW_INIT_RETRY_MAX) {
@@ -670,13 +670,13 @@ CW_EXECUTE_CMD_RETRY:
 	memset(cw_bat->track_info, 0, sizeof(cw_bat->track_info));
 	if (i >= SIZE_OF_PROFILE)
 		i = SIZE_OF_PROFILE - 1;
-	index = snprintf(cw_bat->track_info, CW_INFO_LEN, "$$init_type@@%d$$index@@0x%x$$profile@@0x%x$$reg_val@@0x%x"
+	index = scnprintf(cw_bat->track_info, CW_INFO_LEN, "$$init_type@@%d$$index@@0x%x$$profile@@0x%x$$reg_val@@0x%x"
 			"$$retry_times@@%d", init_type, reg_index, cw_bat->cw_config_profile[i], reg_val, retry_times);
 	for (i = 0; i < ARRAY_SIZE(cw_standard); i++) {
 		ret = cw_read_word(cw_bat->client, cw_standard[i].addr, reg_data);
 		if (ret < NUM_0)
 			continue;
-		index += snprintf(cw_bat->track_info + index, CW_INFO_LEN - index,
+		index += scnprintf(cw_bat->track_info + index, CW_INFO_LEN - index,
 			  "0x%02x=%02x,%02x|", cw_standard[i].addr, reg_data[NUM_0], reg_data[NUM_1]);
 	}
 
@@ -691,24 +691,11 @@ CW_EXECUTE_CMD_RETRY:
 	return NUM_0;
 }
 
-/*
- * Get the cw2217 running state
- * Determine whether the profile needs to be updated
-*/
-static int cw2217_get_state(struct cw_battery *cw_bat)
+static int cw2217_battery_profile_init(struct cw_battery *cw_bat)
 {
-	int ret;
+	int ret = NUM_0, reg_profile = NUM_0;
 	unsigned char reg_val;
 	int i;
-	int reg_profile;
-
-	ret = cw_read(cw_bat->client, REG_MODE_CONFIG, &reg_val);
-	if (reg_val != CONFIG_MODE_ACTIVE)
-		return CW2217_NOT_ACTIVE;
-
-	ret = cw_read(cw_bat->client, REG_SOC_ALERT, &reg_val);
-	if (NUM_0 == (reg_val & CONFIG_UPDATE_FLG))
-		return CW2217_PROFILE_NOT_READY;
 
 	for (i = NUM_0; i < SIZE_OF_PROFILE; i++) {
 		ret = cw_read(cw_bat->client, (REG_BAT_PROFILE + i), &reg_val);
@@ -724,7 +711,32 @@ static int cw2217_get_state(struct cw_battery *cw_bat)
 				break;
 		}
 	}
-	if (i != SIZE_OF_PROFILE)
+
+	return i;
+}
+
+/*
+ * Get the cw2217 running state
+ * Determine whether the profile needs to be updated
+*/
+static int cw2217_get_state(struct cw_battery *cw_bat)
+{
+	int ret;
+	unsigned char reg_val;
+
+	ret = cw_read(cw_bat->client, REG_MODE_CONFIG, &reg_val);
+	if (ret < NUM_0)
+		return ret;
+	if (reg_val != CONFIG_MODE_ACTIVE)
+		return CW2217_NOT_ACTIVE;
+
+	ret = cw_read(cw_bat->client, REG_SOC_ALERT, &reg_val);
+	if (ret < NUM_0)
+		return ret;
+	if (NUM_0 == (reg_val & CONFIG_UPDATE_FLG))
+		return CW2217_PROFILE_NOT_READY;
+
+	if (cw2217_battery_profile_init(cw_bat) != SIZE_OF_PROFILE)
 		return CW2217_PROFILE_NEED_UPDATE;
 
 	return NUM_0;
@@ -792,7 +804,7 @@ static int cw2217_get_battery_mvolts(void)
 static int cw2217_get_battery_fc(void)
 {
 	cw_get_soh(g_cw_bat);
-	g_cw_bat->fcc = (g_cw_bat->soh/SOH_INIT_VALUE)*g_cw_bat->design_capacity;
+	g_cw_bat->fcc = (g_cw_bat->soh * g_cw_bat->design_capacity) / SOH_INIT_VALUE;
         return g_cw_bat->fcc;
 }
 
@@ -869,7 +881,7 @@ static int oplus_get_iio_channel(struct cw_battery *cw_bat, const char *propname
 static int battery_spec_obtaining(struct cw_battery *cw_bat)
 {
 	int ret = 0;
-	struct device_node *node = cw_bat->dev->of_node;
+	struct device_node *node = oplus_get_node_by_type(cw_bat->dev->of_node);
 
 	ret = of_property_read_u32(node, "oplus,batt_num", &cw_bat->batt_num);
 	if (ret < 0) {
@@ -933,7 +945,7 @@ static int battery_type_check(struct cw_battery *cw_bat)
 	int ret = 0;
 	int value = 0;
 	int length = 0, i = 0;
-	struct device_node *node = cw_bat->dev->of_node;
+	struct device_node *node = oplus_get_node_by_type(cw_bat->dev->of_node);
 
 	if (cw_bat->batid_voltage_range[0][0] == 0) {
 		length = of_property_count_elems_of_size(node, "batid_voltage_range", sizeof(u32));
@@ -1488,6 +1500,30 @@ static int oplus_cw2217b_get_reg_info(struct oplus_chg_ic_dev *ic_dev, u8 *info,
 	return 0;
 }
 
+static int oplus_cw2217_get_dec_fg_type(struct oplus_chg_ic_dev *ic_dev, int *fg_type)
+{
+	if (!ic_dev || !fg_type) {
+		chg_err("oplus_chg_ic_dev is NULL");
+		return -ENODEV;
+	}
+
+	*fg_type = MB_CW;
+
+	return 0;
+}
+
+static int oplus_cw2217_get_dec_cv_soh(struct oplus_chg_ic_dev *ic_dev, int *dec_soh)
+{
+	if (!ic_dev || !dec_soh) {
+		chg_err("oplus_chg_ic_dev is NULL");
+		return -ENODEV;
+	}
+
+	*dec_soh = cw2217_get_battery_cc();
+
+	return 0;
+}
+
 static void *oplus_chg_get_func(
 			struct oplus_chg_ic_dev *ic_dev, enum oplus_chg_ic_func func_id)
 {
@@ -1599,6 +1635,14 @@ static void *oplus_chg_get_func(
 	case OPLUS_IC_FUNC_GAUGE_GET_BATT_EXIST:
 		func = OPLUS_CHG_IC_FUNC_CHECK(OPLUS_IC_FUNC_GAUGE_GET_BATT_EXIST,
                                                 oplus_cw2217b_get_batt_exist);
+		break;
+	case OPLUS_IC_FUNC_GAUGE_GET_DEC_FG_TYPE:
+		func = OPLUS_CHG_IC_FUNC_CHECK(OPLUS_IC_FUNC_GAUGE_GET_DEC_FG_TYPE,
+		                                oplus_cw2217_get_dec_fg_type);
+		break;
+	case OPLUS_IC_FUNC_GAUGE_GET_DEC_CV_SOH:
+		func = OPLUS_CHG_IC_FUNC_CHECK(OPLUS_IC_FUNC_GAUGE_GET_DEC_CV_SOH,
+		                                oplus_cw2217_get_dec_cv_soh);
 		break;
 	default:
 		chg_err("this func(=%d) is not supported\n", func_id);

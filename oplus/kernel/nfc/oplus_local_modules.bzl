@@ -59,11 +59,16 @@ def define_oplus_local_modules():
             "thn31/nfc/nfc_driver.c",
             "thn31/ese/ese_common.c",
             "thn31/ese/ese_driver.c",
+            "thn31/debuger/checker.c",
+            "thn31/debuger/debuger.c",
+            "thn31/debuger/logger.c",
         ]),
         includes = ["."],
         copts = [
             "-DCONFIG_TMS_NFC_DEVICE",
             "-DCONFIG_TMS_ESE_DEVICE",
+            "-DTMS_DEBUGER_LOGGER",
+            "-DTMS_DEBUGER_CHECKER",
         ],
     )
 

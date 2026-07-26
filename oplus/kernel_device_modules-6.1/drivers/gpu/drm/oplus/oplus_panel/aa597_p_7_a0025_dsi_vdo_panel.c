@@ -391,7 +391,6 @@ static struct mtk_panel_params ext_params_30Hz = {
 	.oplus_uiready_before_time = 17,
 	.color_vivid_status = true,
 	.lcm_color_mode = MTK_DRM_COLOR_MODE_DISPLAY_P3,
-	.seed_sync = true,
 
 	.dsc_params = {
 		.enable = 1,
@@ -475,7 +474,6 @@ static struct mtk_panel_params ext_params_60Hz = {
 	.oplus_uiready_before_time = 17,
 	.color_vivid_status = true,
 	.lcm_color_mode = MTK_DRM_COLOR_MODE_DISPLAY_P3,
-	.seed_sync = true,
 
 	.dsc_params = {
 		.enable = 1,
@@ -559,7 +557,6 @@ static struct mtk_panel_params ext_params_90Hz = {
 	.oplus_uiready_before_time = 17,
 	.color_vivid_status = true,
 	.lcm_color_mode = MTK_DRM_COLOR_MODE_DISPLAY_P3,
-	.seed_sync = true,
 
 	.dsc_params = {
 		.enable = 1,
@@ -644,7 +641,6 @@ static struct mtk_panel_params ext_params_120Hz = {
 	.oplus_uiready_before_time = 17,
 	.color_vivid_status = true,
 	.lcm_color_mode = MTK_DRM_COLOR_MODE_DISPLAY_P3,
-	.seed_sync = true,
 
 	.dsc_params = {
 		.enable = 1,

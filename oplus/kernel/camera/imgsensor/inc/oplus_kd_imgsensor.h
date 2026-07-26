@@ -70,6 +70,13 @@
 #define ALPHAHMONO_SENSOR_ID                          0x4331     /*(0x02e0 + SENSOR_ID_OFFSET_ALPHAH) */
 #define SENSOR_DRVNAME_ALPHAHMONO_MIPI_RAW            "alphahmono_mipi_raw"
 
+#define SENSOR_ID_OFFSET_GREENLANDFRONT                  0x3
+#define SENSOR_ID_OFFSET_GREENLANDMAIN                   0x4
+#define GREENLANDFRONT_SENSOR_ID                         0xD157      /*(0xD154 + SENSOR_ID_OFFSET_GREENLANDFRONT)*/
+#define SENSOR_DRVNAME_GREENLANDFRONT_MIPI_RAW          "greenlandfront_mipi_raw"
+#define GREENLANDMAIN_SENSOR_ID                          0xD158      /*(0xD154 + SENSOR_ID_OFFSET_GREENLANDMAIN)*/
+#define SENSOR_DRVNAME_GREENLANDMAIN_MIPI_RAW           "greenlandmain_mipi_raw"
+
 #define SENSOR_ID_OFFSET_BAIKALM                         0x0111
 #define BAIKALMMAIN_SENSOR_ID                            0x5155  /*(0x5044 + SENSOR_ID_OFFSET_BAIKALM) */
 #define SENSOR_DRVNAME_BAIKALMMAIN_MIPI_RAW             "baikalmmain_mipi_raw"
@@ -101,10 +108,20 @@
 #define SENSOR_DRVNAME_CASIOYFRONT_MIPI_RAW              "casioyfront_mipi_raw"
 #define CASIOYFRONT2_SENSOR_ID                           0x5047     /*(0x5044 + SENSOR_ID_OFFSET_CASIOY) */
 #define SENSOR_DRVNAME_CASIOYFRONT2_MIPI_RAW             "casioyfront2_mipi_raw"
+#define CASIOPFRONT_SENSOR_ID                           0x0474     /*(0x0471 + SENSOR_ID_OFFSET_CASIOY) */
+#define SENSOR_DRVNAME_CASIOPFRONT_MIPI_RAW             "casiopfront_mipi_raw"
 #define CASIOYUWIDE_SENSOR_ID                            0x560B     /*(0x5608 + SENSOR_ID_OFFSET_CASIOY) */
 #define SENSOR_DRVNAME_CASIOYUWIDE_MIPI_RAW              "casioyuwide_mipi_raw"
 #define CASIOYMONO_SENSOR_ID                             0xeb55     /*(0xeb52 + SENSOR_ID_OFFSET_CASIOY) */
 #define SENSOR_DRVNAME_CASIOYMONO_MIPI_RAW               "casioymono_mipi_raw"
+
+#define SENSOR_ID_OFFSET_CASIOP                          0x0004
+#define CASIOPMAIN_SENSOR_ID                             0x5048     /*(0x5044 + SENSOR_ID_OFFSET_CASIOY) */
+#define SENSOR_DRVNAME_CASIOPMAIN_MIPI_RAW               "casiopmain_mipi_raw"
+
+#define SENSOR_ID_OFFSET_SUZUKI                          0x0005
+#define SUZUKIFRONT_SENSOR_ID                            0x84B      /*(0x846 + SENSOR_ID_OFFSET_SUZUKIFRONT)*/
+#define SENSOR_DRVNAME_SUZUKIFRONT_MIPI_RAW           "suzukifront_mipi_raw"
 
 #define SENSOR_ID_OFFSET_OMEGAS3                        0x3261
 #define OMEGAS3MAIN_SENSOR_ID                           0x3AE3     /*(0x0882 + SENSOR_ID_OFFSET_OMEGAS3) */
@@ -255,5 +272,20 @@
 #define SENSOR_DRVNAME_CAYMANCUWIDE_MIPI_RAW             "caymancuwide_mipi_raw"
 #define CAYMANCFRONT_SENSOR_ID                          0x0482    /*(0x0471 + SENSOR_ID_OFFSET_CAYMAN) */
 #define SENSOR_DRVNAME_CAYMANCFRONT_MIPI_RAW            "caymancfront_mipi_raw"
+
+#define SENSOR_ID_OFFSET_CHROMEFRONT                  0x1
+#define SENSOR_ID_OFFSET_CHROMEMAIN                   0x2
+#define CHROMEFRONT_SENSOR_ID                         0xD155      /*(0xd154 + SENSOR_ID_OFFSET_CHROMEFRONT)*/
+#define SENSOR_DRVNAME_CHROMEFRONT_MIPI_RAW           "chromefront_mipi_raw"
+#define CHROMEMAIN_SENSOR_ID                          0xD156      /*(0xd154 + SENSOR_ID_OFFSET_CHROMEMAIN)*/
+#define SENSOR_DRVNAME_CHROMEMAIN_MIPI_RAW            "chromemain_mipi_raw"
+
+#define SENSOR_ID_OFFSET_IWC                             0x0005
+#define IWCMAIN_SENSOR_ID                                0x1B7A     /*(0x1B75 + SENSOR_ID_OFFSET_IWC) */
+#define SENSOR_DRVNAME_IWCMAIN_MIPI_RAW                  "iwcmain_mipi_raw"
+#define IWCFRONT_SENSOR_ID                              0x5049     /*(0x5044 + SENSOR_ID_OFFSET_IWC) */
+#define SENSOR_DRVNAME_IWCFRONT_MIPI_RAW                "iwcfront_mipi_raw"
+#define IWCUWIDE_SENSOR_ID                               0x560D     /*(0x5608 + SENSOR_ID_OFFSET_IWC) */
+#define SENSOR_DRVNAME_IWCUWIDE_MIPI_RAW                 "iwcuwide_mipi_raw"
 
 #endif    /* __OPLUS_KD_IMGSENSOR_H */

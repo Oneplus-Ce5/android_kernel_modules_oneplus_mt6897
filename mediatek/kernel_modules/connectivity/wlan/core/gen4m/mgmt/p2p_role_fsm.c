@@ -3098,9 +3098,9 @@ void p2pRoleFsmRunEventConnectionAbort(struct ADAPTER *prAdapter,
 
 notify:
 	kalP2pNotifyDisconnComplete(prAdapter, prDisconnMsg->ucRoleIdx);
+	kalP2pNotifyDelStaComplete(prAdapter, prDisconnMsg->ucRoleIdx);
 
 exit:
-	kalP2pNotifyDelStaComplete(prAdapter, prDisconnMsg->ucRoleIdx);
 	cnmMemFree(prAdapter, prMsgHdr);
 }				/* p2pRoleFsmRunEventConnectionAbort */
 

@@ -11,6 +11,7 @@
 ******************************************************************/
 #include "oplus_display_mtk_debug.h"
 #include "oplus_display_panel.h"
+#include <linux/ktime.h>
 
 extern bool logger_enable;
 extern bool g_mobile_log;
@@ -19,6 +20,7 @@ extern bool g_irq_log;
 extern bool g_fence_log;
 extern unsigned int g_trace_log;
 extern int mtk_cmdq_msg;
+extern char brightness_time[32];
 
 #ifdef OPLUS_FEATURE_DISPLAY
 extern void pq_dump_all(unsigned int dump_flag);
@@ -121,6 +123,16 @@ int oplus_display_set_limit_fps(void *buf)
 	return 0;
 }
 
+void oplus_display_get_panel_brightness_time(void)
+{
+	u64 ns = ktime_to_ns(ktime_get());
+		snprintf(brightness_time, sizeof(brightness_time),
+		"%llu.%09llu",
+		ns / 1000000000,
+		ns % 1000000000);
+	printk("Brightness time: %s\n", brightness_time);
+}
+EXPORT_SYMBOL(oplus_display_get_panel_brightness_time);
 
 MODULE_AUTHOR("Xiaolei Gao");
 MODULE_DESCRIPTION("OPLUS debug device");

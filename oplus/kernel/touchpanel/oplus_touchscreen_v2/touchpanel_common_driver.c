@@ -303,9 +303,9 @@ void operate_mode_switch(struct touchpanel_data *ts)
 				TP_INFO(ts->tp_index, "%s : incell_aod_flag = %d", __func__, ts->incell_aod_flag);
 				if (ts->incell_aod_flag) {
 					TP_INFO(ts->tp_index, "TP in mode aod start\n");
-					ts->is_suspended = 1;
 					ts->incell_aod_flag = false;
 					mode_switch_health(ts,  MODE_INCELL_AOD, true);
+					ts->is_suspended = 1;
 				} else {
 					TP_INFO(ts->tp_index, "TP out mode aod start\n");
 					mode_switch_health(ts,  MODE_INCELL_AOD, false);
@@ -372,6 +372,18 @@ void operate_mode_switch(struct touchpanel_data *ts)
 
 		if (ts->waterproof_support) {
 			mode_switch_health(ts, MODE_WATERPROOF, ts->waterproof & ~(0x1 << WATERPROOF_RUS_BIT));
+		}
+		if (ts->disable_touch_event_support) {
+			mode_switch_health(ts, MODE_UNDERWATER, ts->disable_touch_event);
+			TP_INFO(ts->tp_index, "%s:ODE_UNDERWATER success: disable_touch_event = %d\n", __func__, ts->disable_touch_event);
+		}
+
+		if (ts->tp_scene_para_switch_support && ts->ts_ops->pen_sensitive_lv_set) {
+			ts->ts_ops->pen_sensitive_lv_set(ts->chip_data, ts->scene_info.pen_sensitive_level);
+		}
+
+		if (ts->lcd_trigger_load_tp_fw_support && ts->tp_data_record_support && ts->debug_info_ops->tp_data_record_write) {
+			ts->debug_info_ops->tp_data_record_write(ts->chip_data, ts->tp_data_record_enable);
 		}
 
 		mode_switch_health(ts, MODE_NORMAL, true);
@@ -558,7 +570,6 @@ static inline void tp_touch_down(struct touchpanel_data *ts, struct point_info p
 		/*smart_gesture_support*/
 		if (ts->last_touch_major > SMART_GESTURE_THRESHOLD) {
 			input_report_abs(ts->input_dev, ABS_MT_TOUCH_MAJOR, ts->last_touch_major);
-
 		} else {
 			input_report_abs(ts->input_dev, ABS_MT_TOUCH_MAJOR, SMART_GESTURE_LOW_VALUE);
 		}
@@ -2263,6 +2274,11 @@ static void init_panel_config(struct device *dev, struct touchpanel_data *ts)
 	ts->disable_suspend_irq_handler = of_property_read_bool(chip_np, "disable_suspend_irq_handler_support");
 	ts->tp_data_record_support = of_property_read_bool(chip_np, "tp_data_record_support");
 
+	/* glove_mode_v2_support */
+	if (!ts->glove_mode_v2_support) {
+		ts->glove_mode_v2_support = of_property_read_bool(chip_np, "glove_mode_v2_support");
+	}
+
 	/* interrupt mode*/
 	ts->int_mode = BANNABLE;
 	rc = of_property_read_u32(chip_np, "touchpanel,int-mode", &val);
@@ -2336,6 +2352,7 @@ static int init_parse_dts(struct device *dev, struct touchpanel_data *ts)
 	ts->fw_update_app_support   = of_property_read_bool(np,
 				      "fw_update_app_support");
 	ts->game_switch_support     = of_property_read_bool(np, "game_switch_support");
+	ts->game_enable_in_tddi_support     = of_property_read_bool(np, "game_enable_in_tddi_support");
 	ts->glove_mode_support      = of_property_read_bool(np, "glove_mode_support");
 	ts->glove_mode_v2_support      = of_property_read_bool(np, "glove_mode_v2_support");
 	ts->leather_cover_mode_support      = of_property_read_bool(np, "leather_cover_mode_support");
@@ -2351,6 +2368,8 @@ static int init_parse_dts(struct device *dev, struct touchpanel_data *ts)
 					      "fingerprint_underscreen_support");
 	ts->fingerprint_not_report_in_suspend = of_property_read_bool(np,
 					      "fingerprint_not_report_in_suspend");
+	ts->fingerprint_error_report_support = of_property_read_bool(np,
+					      "fingerprint_error_report_support");
 	ts->suspend_gesture_cfg   = of_property_read_bool(np, "suspend_gesture_cfg");
 	ts->auto_test_force_pass_support = of_property_read_bool(np,
 					   "auto_test_force_pass_support");
@@ -2390,6 +2409,8 @@ static int init_parse_dts(struct device *dev, struct touchpanel_data *ts)
 	ts->fp_grip_support = of_property_read_bool(np, "fp_grip_support");
 	ts->disable_touch_event_support = of_property_read_bool(np, "disable_touch_event_support");
 	ts->lpwg_fw_support = of_property_read_bool(np, "lpwg_fw_support");
+	ts->tp_scene_para_switch_support = of_property_read_bool(np, "tp_scene_para_switch_support");
+	ts->fp_unlock_status_support = of_property_read_bool(np, "fp_unlock_status_support");
 
 #ifdef CONFIG_TOUCHPANEL_TRUSTED_TOUCH
 	ts->trusted_touch_support = of_property_read_bool(np, "trusted_touch_support");
@@ -3596,12 +3617,12 @@ static void tp_delta_read_triggered_by_key_handle(struct work_struct *work)
 	struct touchpanel_data *ts = container_of(work, struct touchpanel_data,
 				key_trigger_work);
 
+	if (!ts)
+		return;
+
 	TP_INFO(ts->tp_index, "%s:tp_debug= %d\n", __func__, tp_debug);
 
 	if (tp_debug != 2)
-		return;
-
-	if (!ts)
 		return;
 
 	touchpanel_trusted_touch_completion(ts);
@@ -4788,6 +4809,8 @@ EXIT:
 		post_message(ts->msg_list, 0, TYPE_SUSPEND, NULL);
 	}
 
+	ts->is_hall_near_resume = false;
+
 	TP_INFO(ts->tp_index, "%s: end.\n", __func__);
 	mutex_unlock(&ts->mutex);
 }
@@ -4967,6 +4990,10 @@ static void speedup_resume(struct work_struct *work)
 		ts->fp_enable = 0;
 	}
 
+	if (ts->incell_aod_gesture_support) {
+		ts->is_suspended = 0;
+	}
+
 	operate_mode_switch(ts);
 
 	if (ts->esd_handle_support) {
@@ -4995,6 +5022,8 @@ EXIT:
 		touch_call_fp_grip(ts, 0);
 		tp_healthinfo_report(&ts->monitor_data, HEALTH_REPORT, "finger_hold_in_resume");
 	}
+
+	ts->is_hall_near_resume = ts->hall_status;
 
 	/*step7:Unlock  && exit*/
 	TP_INFO(ts->tp_index, "%s: end!\n", __func__);
@@ -5115,6 +5144,8 @@ static void lcd_other_event(int *blank, struct touchpanel_data *ts)
 		tp_control_irq_state(0, ts->tp_index);
 	} else if (*blank == LCD_CTL_AOD_OFF) {
 		ts->incell_aod_flag = false;
+	} else if (*blank == LCD_CTL_AOD_ON) {
+		ts->incell_aod_flag = true;
 	}
 };
 
@@ -5157,6 +5188,9 @@ static void ts_panel_notifier_callback(enum panel_event_notifier_tag tag,
 		break;
 	case DRM_PANEL_EVENT_BLANK:
 		if (notification->notif_data.early_trigger) {
+			if (ts->incell_aod_gesture_support) {
+				ts->is_suspended = 0;
+			}
 			if (ts->speedup_resume_wq) {
 				flush_workqueue(ts->speedup_resume_wq);        /*wait speedup_resume_wq done*/
 			}
@@ -5227,8 +5261,6 @@ static int ts_mtk_drm_notifier_callback(struct notifier_block *nb,
 			lcd_on_event(ts);
 		} else if (*blank == MTK_DISP_BLANK_POWERDOWN) {
 			lcd_off_event(ts);
-		} else if (*blank == LCD_CTL_AOD_ON) {
-			ts->incell_aod_flag = true;
 		}
 	break;
 	default:

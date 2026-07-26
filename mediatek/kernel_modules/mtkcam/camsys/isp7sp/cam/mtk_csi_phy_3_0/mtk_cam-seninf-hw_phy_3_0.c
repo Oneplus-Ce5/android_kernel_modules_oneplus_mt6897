@@ -5812,14 +5812,7 @@ static int mtk_cam_seninf_debug_current_status(struct seninf_ctx *ctx)
 static int mtk_cam_get_csi_irq_status(struct seninf_ctx *ctx)
 {
 	void *base_csi_mac;
-	struct seninf_core *core = ctx->core;
 	int ret = 0;
-
-	if (!ctx->streaming || !ctx->csi_streaming || core->refcnt == 0)
-	{
-		dev_info(ctx->dev,"CSI_RX%d stream off or runtime_suspend\n", ctx->port);
-		return 0;
-	}
 
 	base_csi_mac = ctx->reg_csirx_mac_csi[(uint32_t)ctx->port];
 	ret = SENINF_READ_REG(base_csi_mac, CSIRX_MAC_CSI2_IRQ_STATUS);

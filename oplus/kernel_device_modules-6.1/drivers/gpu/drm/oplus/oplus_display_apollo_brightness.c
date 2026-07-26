@@ -186,7 +186,7 @@ void oplus_sync_panel_brightness_video(struct drm_crtc *crtc, struct cmdq_pkt *c
 	if (!mtk_crtc->oplus_apollo_br) {
 		mtk_crtc->oplus_apollo_br = kzalloc(sizeof(struct oplus_apollo_brightness),
 			GFP_KERNEL);
-		DDPMSG("%s: oplus_apollo_brightness need allocate memory\n", __func__);
+		DDPPR_ERR("%s: oplus_apollo_brightness need allocate memory\n", __func__);
 	}
 
 	if (!mtk_crtc->oplus_apollo_br) {

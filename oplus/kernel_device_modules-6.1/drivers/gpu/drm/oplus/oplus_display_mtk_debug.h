@@ -74,3 +74,5 @@ extern bool g_detail_log;
 			pr_info("[DISP_DRV][%s:%d]"pr_fmt(fmt), __func__, __LINE__, ##arg);	\
 	} while (0)
 #endif /*_OPLUS_DISPLAY_MTK_DEBUG_H_*/
+
+void oplus_display_get_panel_brightness_time(void);

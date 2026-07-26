@@ -117,7 +117,7 @@ struct LCM_setting_table init_setting_60Hz[] = {
 	//RM=1,DM=0
 	{REGFLAG_CMD, 2, {0x17,0x30}},
 	// 60Hz
-	{REGFLAG_CMD, 2, {0x2F,0x03}},
+	{REGFLAG_CMD, 13, {0xA9, 0x01, 0x00, 0x2F, 0x00, 0x00, 0x03, 0x02, 0x00, 0xDF, 0x30, 0x30, 0x02}},
 	//GIRONLIRONAPLAutoSwitchOFF
 	{REGFLAG_CMD, 3, {0x5F,0x00,0x00}},
 	//TEOn
@@ -243,7 +243,7 @@ struct LCM_setting_table init_setting_90Hz[] = {
 	//RM=1,DM=0
 	{REGFLAG_CMD, 2, {0x17,0x30}},
 	//90Hz
-	{REGFLAG_CMD, 2, {0x2F,0x02}},
+	{REGFLAG_CMD, 13, {0xA9, 0X01, 0X00, 0X2F, 0X00, 0X00, 0X02, 0X02, 0X00, 0XDF, 0X30, 0X30, 0X01}},
 	//GIRONLIRONAPLAutoSwitchOFF
 	{REGFLAG_CMD, 3, {0x5F,0x00,0x00}},
 	//TEOn
@@ -369,7 +369,7 @@ struct LCM_setting_table init_setting_120Hz[] = {
 	//RM=1,DM=0
 	{REGFLAG_CMD, 2, {0x17,0x30}},
 	//120Hz
-	{REGFLAG_CMD, 2, {0x2F,0x01}},
+	{REGFLAG_CMD, 13, {0XA9, 0X01, 0X00, 0X2F, 0X00, 0X00, 0X01, 0X02, 0X00, 0XDF, 0X30, 0X30, 0X00}},
 	//GIRONLIRONAPLAutoSwitchOFF
 	{REGFLAG_CMD, 3, {0x5F,0x00,0x00}},
 	//TEOn
@@ -516,15 +516,15 @@ static struct LCM_setting_table gamma_compensation[] = {
 #endif /* OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT */
 
 struct LCM_setting_table mode_switch_to_60[] = {
-    {REGFLAG_CMD, 2, {0x2F,0x03}},
+    {REGFLAG_CMD, 13, {0xA9, 0x01, 0x00, 0x2F, 0x00, 0x00, 0x03, 0x02, 0x00, 0xDF, 0x30, 0x30, 0x02}},
 };
 
 struct LCM_setting_table mode_switch_to_90[] = {
-    {REGFLAG_CMD, 2, {0x2F,0x02}},
+    {REGFLAG_CMD, 13, {0xA9, 0X01, 0X00, 0X2F, 0X00, 0X00, 0X02, 0X02, 0X00, 0XDF, 0X30, 0X30, 0X01}},
 };
 
 struct LCM_setting_table mode_switch_to_120[] = {
-    {REGFLAG_CMD, 2, {0x2F,0x01}},
+    {REGFLAG_CMD, 13, {0XA9, 0X01, 0X00, 0X2F, 0X00, 0X00, 0X01, 0X02, 0X00, 0XDF, 0X30, 0X30, 0X00}},
 };
 
 struct LCM_setting_table dsi_set_backlight[] = {

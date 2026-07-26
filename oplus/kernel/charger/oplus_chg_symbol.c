@@ -138,9 +138,16 @@ DEF_SYMBOLE(bool, oplus_chg_check_ui_soc_is_ready, void)
 ADD_FUNC_BODY(oplus_chg_check_ui_soc_is_ready)
 DEF_SYMBOLE(int, set_chr_enable_otg, unsigned int enable)
 ADD_FUNC_BODY(set_chr_enable_otg, enable)
+DEF_SYMBOLE(void, oplus_chg_set_camera_on, bool val)
+ADD_FUNC_BODY(oplus_chg_set_camera_on, val)
 #endif
 
 #endif /* CONFIG_OPLUS_CHARGER_MTK && CONFIG_OPLUS_CHG_V2 */
+
+#if IS_ENABLED(CONFIG_OPLUS_SM6115R_CHARGER)
+DEF_SYMBOLE(void, oplus_chg_set_camera_on, bool val)
+ADD_FUNC_BODY(oplus_chg_set_camera_on, val)
+#endif
 
 static int __init oplus_chg_symbol_init(void)
 {

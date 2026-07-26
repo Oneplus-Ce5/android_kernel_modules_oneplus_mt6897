@@ -416,11 +416,17 @@ static void read_frame_load_data(void)
 
 void fl_notify_frame_produce(void)
 {
+	if (!frame_load_track_enable)
+		return;
+
 	mutex_lock(&fl_mutex);
+	if (!frame_load_track_enable)
+		goto unlock_mutex;
 
 	read_frame_load_data();
 	frame_load_is_ready = true;
 
+unlock_mutex:
 	mutex_unlock(&fl_mutex);
 }
 

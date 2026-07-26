@@ -320,16 +320,26 @@ mtk_cam_resource_update_work_buf(struct mtk_cam_resource_v2 *user_ctrl)
 					1 : scen->scen.normal.max_exp_num;
 #ifdef OPLUS_FEATURE_CAMERA_COMMON
 		/* wa: for performace, dc mode work buffer increasing */
-		if (cur_platform->hw->platform_id == 6897)
+		if (cur_platform->hw->platform_id == 6897) {
 			buf_require = res_raw_is_dc_mode(r) ? exp_num * 2 : exp_num - 1;
-		else
+			buf_require = !!(scen->scen.normal.w_chn_supported) ?
+						buf_require * 2 : buf_require;
+			if (res_raw_is_dc_mode(r))
+				buf_require = buf_require + (r->ois_compensation ? exp_num : 0);
+			else
+				buf_require = buf_require * (r->ois_compensation ? 2 : 1);
+		} else {
 			buf_require = res_raw_is_dc_mode(r) ? exp_num : exp_num - 1;
+			buf_require = !!(scen->scen.normal.w_chn_supported) ?
+						buf_require * 2 : buf_require;
+			buf_require = buf_require * (r->ois_compensation ? 2 : 1);
+		}
 #else
-			buf_require = res_raw_is_dc_mode(r) ? exp_num : exp_num - 1;
-#endif
+		buf_require = res_raw_is_dc_mode(r) ? exp_num : exp_num - 1;
 		buf_require = !!(scen->scen.normal.w_chn_supported) ?
 					buf_require * 2 : buf_require;
 		buf_require = buf_require * (r->ois_compensation ? 2 : 1);
+#endif
 		break;
 	case MTK_CAM_SCEN_MSTREAM:
 		buf_require = res_raw_is_dc_mode(r) ? 2 : 1;

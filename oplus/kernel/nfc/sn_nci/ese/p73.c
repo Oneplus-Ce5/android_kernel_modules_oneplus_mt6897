@@ -321,7 +321,11 @@ static int p61_spi_clk_enable(struct p61_dev *p61_dev)
 {
     int ret = 0;
     struct spi_device *spi = p61_dev->spi;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 2)
+    struct mtk_spi *spi_ms = spi_controller_get_devdata(spi->controller);
+#else
     struct mtk_spi *spi_ms = spi_master_get_devdata(spi->master);
+#endif
     ret = clk_prepare_enable(spi_ms->spi_clk);
     if (ret) {
         pr_err("%s, clk_prepare_enable failed : %d\n", __func__,ret);
@@ -334,7 +338,11 @@ static int p61_spi_clk_enable(struct p61_dev *p61_dev)
 static void p61_spi_clk_disable(struct p61_dev *p61_dev)
 {
     struct spi_device *spi = p61_dev->spi;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 2)
+    struct mtk_spi *spi_ms = spi_controller_get_devdata(spi->controller);
+#else
     struct mtk_spi *spi_ms = spi_master_get_devdata(spi->master);
+#endif
     clk_disable_unprepare(spi_ms->spi_clk);
     pr_err("%s, clk_disable_unprepare\n", __func__);
 }
@@ -889,8 +897,6 @@ static int p61_probe(struct spi_device *spi)
 	unsigned int irq_flags;
 #endif
 
-	P61_DBG_MSG("%s chip select : %d , bus number = %d \n", __func__,
-		    spi->chip_select, spi->master->bus_num);
 	memset(&platform_data1, 0x00, sizeof(struct p61_spi_platform_data));
 #if !DRAGON_P61
 	platform_data = spi->dev.platform_data;

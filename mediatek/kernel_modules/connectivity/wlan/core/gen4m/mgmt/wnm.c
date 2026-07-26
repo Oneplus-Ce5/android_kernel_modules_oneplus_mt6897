@@ -790,6 +790,15 @@ void wnmRecvBTMRequest(struct ADAPTER *prAdapter, struct SW_RFB *prSwRfb)
 #if CFG_SUPPORT_802_11K
 	aisResetNeighborApList(prAdapter, ucBssIndex);
 #endif
+	if (prAdapter->rWifiVar.ucAllowBtmReqMode != 0xff &&
+	    !(prAdapter->rWifiVar.ucAllowBtmReqMode & ucRequestMode)) {
+	    DBGLOG(WNM, INFO,
+		"Disallow request mode[%d][%d], reject btm req\n",
+		prAdapter->rWifiVar.ucAllowBtmReqMode,
+		ucRequestMode);
+	    ucStatus = WNM_BSS_TM_REJECT_UNSPECIFIED;
+	    goto send_response;
+	}
 
 	/* roaming */
 	if (!roamingFsmInDecision(prAdapter, FALSE, ucBssIndex)) {
@@ -865,6 +874,9 @@ void wnmRecvBTMRequest(struct ADAPTER *prAdapter, struct SW_RFB *prSwRfb)
 	}
 
 #ifdef OPLUS_WLAN_BUG_STABILITY
+#ifdef OPLUS_WLAN_BUG_STABILITY
+        if (!prAdapter->rWifiVar.ucRelaxBtmLimit) {
+#endif /* OPLUS_WLAN_BUG_STABILITY */
 	if (!(ucRequestMode & WNM_BSS_TM_REQ_DISASSOC_IMMINENT) &&
 		!(ucRequestMode & WNM_BSS_TM_REQ_ESS_DISASSOC_IMMINENT) &&
 		cTargetRssi > -65) {
@@ -873,6 +885,9 @@ void wnmRecvBTMRequest(struct ADAPTER *prAdapter, struct SW_RFB *prSwRfb)
 		ucStatus = WNM_BSS_TM_REJECT_UNSPECIFIED;
 		goto send_response;
 	}
+#ifdef OPLUS_WLAN_BUG_STABILITY
+    }
+#endif /* OPLUS_WLAN_BUG_STABILITY */
 #endif /* OPLUS_WLAN_BUG_STABILITY */
 
 	/* Skip BTM roaming to avoid ping-pong issue */

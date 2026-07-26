@@ -95,14 +95,6 @@
 #endif
 
 #include <linux/wait.h>
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
-#ifdef CONFIG_HMBIRD_SCHED
-#ifndef CONFIG_TOUCHPANEL_MTK_PLATFORM
-#include <linux/sched/sched_ext.h>
-#endif /* !CONFIG_TOUCHPANEL_MTK_PLATFORM */
-#include <linux/sched/hmbird_version.h>
-#endif
-#endif
 static DECLARE_WAIT_QUEUE_HEAD(state_waiter);
 
 extern struct platform_device *syna_spi_device;
@@ -162,7 +154,6 @@ static void syna_main_register(struct seq_file *s, void *chip_data);
 static void syna_reserve_read(struct seq_file *s, void *chip_data);
 static void syna_tp_data_record_write(void *chip_data, int count);
 static void syna_tcm_test_report(struct syna_tcm *tcm_info, u32 code);
-static void syna_delta_snr_read(struct seq_file *s, void *chip_data, uint32_t count);
 
 #ifndef CONFIG_REMOVE_OPLUS_FUNCTION
 #ifdef CONFIG_TOUCHPANEL_MTK_PLATFORM
@@ -748,7 +739,6 @@ static void syna_dev_report_input_events(struct syna_tcm *tcm)
 	struct tcm_touch_data_blob *touch_data;
 	struct tcm_objects_data_blob *object_data;
 	struct fp_underscreen_info fp_info;
-	struct touchpanel_snr *snr = tcm->snr;
 
 	if (input_dev == NULL)
 		return;
@@ -864,12 +854,6 @@ static void syna_dev_report_input_events(struct syna_tcm *tcm)
 
 	touch_count = 0;
 
-	if (tcm->snr_read_support) {
-		for (idx = 0; idx < max_objects; idx++) {
-			snr[idx].point_status = 0;
-		}
-	}
-
 	for (idx = 0; idx < max_objects; idx++) {
 		if (tcm->prev_obj_status[idx] == LIFT &&
 				object_data[idx].status == LIFT)
@@ -891,15 +875,6 @@ static void syna_dev_report_input_events(struct syna_tcm *tcm)
 			y = object_data[idx].y_pos;
 			wx = object_data[idx].x_width;
 			wy = object_data[idx].y_width;
-			if (tcm->snr_read_support) {
-				if (snr[idx].doing && x && y ) {
-					snr[idx].point_status = 1;
-					snr[idx].x = x;
-					snr[idx].y = y;
-					snr[idx].channel_x = snr[idx].x * tcm->tx_num / tcm->input_dev_params.max_x;
-					snr[idx].channel_y = snr[idx].y * tcm->rx_num / tcm->input_dev_params.max_y;
-				}
-			}
 #ifdef REPORT_SWAP_XY
 			x = x ^ y;
 			y = x ^ y;
@@ -1345,7 +1320,6 @@ static irqreturn_t syna_dev_isr(int irq, void *data)
 		goto exit;
 
 	tcm->isr_pid = current->pid;
-
 #ifdef HAS_SYSFS_INTERFACE
 	if (tcm->is_attn_redirecting) {
 		syna_cdev_redirect_attn(tcm);
@@ -2385,11 +2359,7 @@ static int syna_dev_early_suspend(struct device *dev)
 		return -EINVAL;
 	};
 
-	if (tcm->syna_screenon_fingerprint_mode) {
-		tcm->touch_and_hold = 1 << FINGERPIRNT_SCREEN_OFF_ENABLE_BIT | 1 << FINGERPIRNT_SCREEN_ON_ENABLE_BIT;
-	} else {
-		tcm->touch_and_hold = 1;
-	}
+	tcm->touch_and_hold = 1;
 	syna_dev_update_lpwg_status(tcm);
 	syna_dev_set_fingerprint_enable(tcm, tcm->touch_and_hold);
 
@@ -2971,7 +2941,6 @@ static struct debug_info_proc_operations syna_debug_proc_ops = {
 	.main_register_read = syna_main_register,
 	.reserve_read  = syna_reserve_read,
 	.tp_data_record_write = syna_tp_data_record_write,
-	.delta_snr_read = syna_delta_snr_read,
 };
 
 static void syna_start_aging_test(void *chip_data)
@@ -3223,12 +3192,6 @@ static int init_chip_dts(struct device *dev, void *chip_data)
 
 	tcm->fingerprint_not_report_in_suspend = of_property_read_bool(np, "fingerprint_not_report_in_suspend");
 	TP_INFO(tcm->tp_index, "fingerprint_not_report_in_suspend = %d \n", tcm->fingerprint_not_report_in_suspend);
-
-	tcm->snr_read_support = of_property_read_bool(np, "snr_read_support");
-	TP_INFO(tcm->tp_index, "stats_upload_support = %d \n", tcm->snr_read_support);
-
-	tcm->syna_screenon_fingerprint_mode = of_property_read_bool(np, "syna_screenon_fingerprint_mode");
-	TP_INFO(tcm->tp_index, "syna_screenon_fingerprint_mode = %d \n", tcm->syna_screenon_fingerprint_mode);
 
 	/* S3910_PANEL7 */
 	init_panel_config(dev, tcm);
@@ -4333,95 +4296,6 @@ static void syna_tp_data_record_write(void *chip_data, int count)
 		tcm_info->differ_read_every_frame = false;
 	}
 	TP_INFO(tcm_info->tp_index, "tp data record set to %u\n", count);
-	return;
-}
-
-static void syna_tcm_format_print_snr(struct seq_file *s, struct syna_tcm *tcm_info, int index)
-{
-	unsigned int rows, cols;
-	unsigned int i = 0;
-	short *pdata_16;
-	struct syna_tcm_test *test_hcd = tcm_info->test_hcd;
-
-	struct touchpanel_snr *snr = tcm_info->snr;
-	int rx_num = tcm_info->rx_num;
-
-	rows = le2_to_uint(tcm_info->tcm_dev->app_info.num_of_image_rows);
-	cols = le2_to_uint(tcm_info->tcm_dev->app_info.num_of_image_cols);
-
-	pdata_16 = (short *)&test_hcd->report.buf[0];
-
-	if (tcm_info->tcm_dev->max_objects > MAX_NUM_OBJECTS) {
-		tcm_info->tcm_dev->max_objects = MAX_NUM_OBJECTS;
-	}
-
-	for (i = 0; i < tcm_info->tcm_dev->max_objects; i++) {
-		if (snr[i].point_status) {
-			if (index) {
-				snr[i].max = *(pdata_16 + snr[i].channel_x * rx_num + snr[i].channel_y) > snr[i].max ?
-						*(pdata_16 + snr[i].channel_x * rx_num + snr[i].channel_y) : snr[i].max;
-				snr[i].min = *(pdata_16 + snr[i].channel_x * rx_num + snr[i].channel_y) < snr[i].min ?
-						*(pdata_16 + snr[i].channel_x * rx_num + snr[i].channel_y) : snr[i].min;
-			} else {
-				snr[i].max = *(pdata_16 + snr[i].channel_x * rx_num + snr[i].channel_y);
-				snr[i].min = *(pdata_16 + snr[i].channel_x * rx_num + snr[i].channel_y);
-			}
-			snr[i].sum += *(pdata_16 + snr[i].channel_x * rx_num + snr[i].channel_y);
-		}
-	}
-	return;
-}
-
-static void syna_delta_snr_read(struct seq_file *s, void *chip_data, uint32_t count)
-{
-	int retval;
-	int i = 0;
-	struct syna_tcm *tcm_info = (struct syna_tcm *)chip_data;
-	struct touchpanel_snr *snr = tcm_info->snr;
-
-	if (!tcm_info->snr_read_support) {
-		seq_printf(s, "snr read not support! \n");
-		return;
-	}
-	if (!snr[0].doing) {
-		seq_printf(s, "snr doing zero! \n");
-		return;
-	}
-
-	for (i = 0; i < count; i++) {
-		retval = syna_tcm_set_dynamic_config(tcm_info->tcm_dev, DC_NO_DOZE, 1, 0);
-		if (retval < 0) {
-			TP_INFO(tcm_info->tp_index, "Failed to exit doze\n");
-		}
-
-		msleep(20); /* delay 20ms */
-
-		retval = syna_tcm_collect_reports(tcm_info, REPORT_DELTA, 1);
-		if (retval < 0) {
-			seq_printf(s, "Failed to read delta data\n");
-			return;
-		}
-
-		syna_tcm_format_print_snr(s, tcm_info, i);
-
-		/*set normal doze*/
-		retval = syna_tcm_set_dynamic_config(tcm_info->tcm_dev, DC_NO_DOZE, 0, 0);
-		if (retval < 0) {
-			TP_INFO(tcm_info->tp_index, "Failed to switch to normal\n");
-		}
-	}
-	for (i = 0; i < tcm_info->tcm_dev->max_objects; i++) {
-		if (snr[i].point_status) {
-			snr[i].noise = snr[i].max - snr[i].min;
-			seq_printf(s, "%d|%d|", snr[i].channel_x, snr[i].channel_y);
-			seq_printf(s, "%d|", snr[i].max);
-			seq_printf(s, "%d|", snr[i].min);
-			seq_printf(s, "%d|", snr[i].sum / count);
-			seq_printf(s, "%d\n", snr[i].noise);
-			SNR_RESET(snr[i]);
-			LOGI("snr-cover [%d %d] %d %d %d\n", snr[i].channel_x, snr[i].channel_y, snr[i].max, snr[i].min, snr[i].sum);
-		}
-	}
 	return;
 }
 

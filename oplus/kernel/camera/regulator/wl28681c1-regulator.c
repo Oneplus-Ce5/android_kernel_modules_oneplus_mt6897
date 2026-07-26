@@ -6,7 +6,9 @@
 #include <linux/pinctrl/pinctrl.h>
 #include <linux/of_gpio.h>
 #include <linux/gpio/consumer.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/gpio.h>
+#include <soc/oplus/system/oplus_project.h>
 
 struct multi_reg_platform_data {
     struct device *dev;
@@ -23,6 +25,16 @@ enum wl28681c_regulator_ids {
     WL28681C_LDO7,
 };
 
+enum sgm38120_regulator_ids {
+    SGM38120_LDO1,
+    SGM38120_LDO2,
+    SGM38120_LDO3,
+    SGM38120_LDO4,
+    SGM38120_LDO5,
+    SGM38120_LDO6,
+    SGM38120_LDO7,
+};
+
 typedef enum {
     WL28681C_PRODUCT_ID = 0x00,
     WL28681C_SILICON_REV,
@@ -37,6 +49,21 @@ typedef enum {
     WL28681C_LDO7VOUT,
     WL28681C_REG_MAX = 0x1E,
 } multi_reg_wl28681c_registers_t;
+
+typedef enum {
+    SGM38120_PRODUCT_ID = 0x00,
+    SGM38120_SILICON_REV,
+    SGM38120_IOUT,
+    SGM38120_ENABLE,
+    SGM38120_LDO1VOUT,
+    SGM38120_LDO2VOUT,
+    SGM38120_LDO3VOUT,
+    SGM38120_LDO4VOUT,
+    SGM38120_LDO5VOUT,
+    SGM38120_LDO6VOUT,
+    SGM38120_LDO7VOUT,
+    SGM38120_REG_MAX = 0x1F,
+} multi_reg_sgm38120_registers_t;
 
 #define MULTI_REG_MAX_REG (WL28681C_REG_MAX)
 
@@ -91,6 +118,47 @@ static const struct regulator_ops multi_reg_ops = {
         .ops =           &multi_reg_ops,            \
     }
 
+#define SGM38120_NLDO(_num, _supply, _default)                \
+    [SGM38120_LDO ## _num] = {                    \
+        .name =           "ONLDO"#_num,            \
+        .of_match =       of_match_ptr("ONLDO"#_num),        \
+        .regulators_node = of_match_ptr("regulators"),        \
+        .type =           REGULATOR_VOLTAGE,            \
+        .owner =       THIS_MODULE,                \
+        .linear_ranges =   (struct linear_range[]) {        \
+              REGULATOR_LINEAR_RANGE(_default, 0x00, 0x02, 0),    \
+              REGULATOR_LINEAR_RANGE(_default, 0x03, 0x7D, 8000),    \
+        },                            \
+        .n_linear_ranges = 2,                    \
+        .vsel_reg =       SGM38120_LDO ## _num ## VOUT,    \
+        .vsel_mask =       0xff,                \
+        .enable_reg =       SGM38120_ENABLE,            \
+        .enable_mask =       BIT(_num - 1),            \
+        .enable_time =       150,                    \
+        .supply_name =       _supply,                \
+        .ops =           &multi_reg_ops,            \
+    }
+
+#define SGM38120_PLDO(_num, _supply, _default)                \
+    [SGM38120_LDO ## _num] = {                    \
+        .name =           "ONLDO"#_num,                \
+        .of_match =       of_match_ptr("ONLDO"#_num),        \
+        .regulators_node = of_match_ptr("regulators"),        \
+        .type =           REGULATOR_VOLTAGE,            \
+        .owner =       THIS_MODULE,                \
+        .linear_ranges =   (struct linear_range[]) {        \
+              REGULATOR_LINEAR_RANGE(_default, 0x00, 0xff, 8000),    \
+        },                            \
+        .n_linear_ranges = 1,                    \
+        .vsel_reg =       SGM38120_LDO ## _num ## VOUT,    \
+        .vsel_mask =       0xff,                \
+        .enable_reg =       SGM38120_ENABLE,            \
+        .enable_mask =       BIT(_num - 1),            \
+        .enable_time =       150,                    \
+        .supply_name =       _supply,                \
+        .ops =           &multi_reg_ops,            \
+    }
+
 static struct regulator_desc multi_reg_wl28681c_regulators[] = {
     WL28681C_NLDO(1, "vin12", 496000),
     WL28681C_NLDO(2, "vin12", 496000),
@@ -100,6 +168,17 @@ static struct regulator_desc multi_reg_wl28681c_regulators[] = {
     WL28681C_PLDO(6, "vin6", 1372000),
     WL28681C_PLDO(7, "vin7", 1372000),
 };
+
+static struct regulator_desc multi_reg_sgm38120_regulators[] = {
+    SGM38120_NLDO(1, "vin12", 528000),
+    SGM38120_NLDO(2, "vin12", 528000),
+    SGM38120_PLDO(3, "vin34", 1504000),
+    SGM38120_PLDO(4, "vin34", 1504000),
+    SGM38120_PLDO(5, "vin5", 1504000),
+    SGM38120_PLDO(6, "vin6", 1504000),
+    SGM38120_PLDO(7, "vin7", 1504000),
+};
+
 typedef struct {
     int mult_reg_slave_id;
     int product_id_reg;
@@ -116,6 +195,13 @@ static mult_reg_dev_info_t dev_info[] = {
      .product_id = 0x0D,
      .reg_desc = &multi_reg_wl28681c_regulators[0],
      .reg_desc_size = ARRAY_SIZE(multi_reg_wl28681c_regulators),
+    },
+    /*sgm38120*/
+    {.mult_reg_slave_id = 0x35,
+     .product_id_reg = SGM38120_PRODUCT_ID,
+     .product_id = 0xD9,
+     .reg_desc = &multi_reg_sgm38120_regulators[0],
+     .reg_desc_size = ARRAY_SIZE(multi_reg_sgm38120_regulators),
     },
     /*Ivalid*/
     {0xff},
@@ -136,6 +222,19 @@ enum DBG_ARG_IDX {
 static u32 RegAddr = 0;
 static u32 RegData = 0;
 struct multi_reg_platform_data *g_pdata = NULL;
+static unsigned int g_detected_product_id = 0;
+
+static void sgm38120_hw_init(void)
+{
+    regmap_write(g_pdata->regmap, SGM38120_ENABLE, 0x80);
+    regmap_write(g_pdata->regmap, SGM38120_LDO1VOUT, 0x3E);
+    regmap_write(g_pdata->regmap, SGM38120_LDO2VOUT, 0x57);
+    regmap_write(g_pdata->regmap, SGM38120_LDO3VOUT, 0x57);
+    regmap_write(g_pdata->regmap, SGM38120_LDO4VOUT, 0xA2);
+    regmap_write(g_pdata->regmap, SGM38120_LDO5VOUT, 0xA2);
+    regmap_write(g_pdata->regmap, SGM38120_LDO6VOUT, 0x25);
+    regmap_write(g_pdata->regmap, SGM38120_LDO7VOUT, 0xA2);
+}
 
 static ssize_t debug_i2c_ops_show(struct device *dev,
                 struct device_attribute *attr, char *buf)
@@ -218,7 +317,7 @@ ERR_DEBUG_OPS_STORE:
 static DEVICE_ATTR_RW(debug_i2c_ops);
 
 static int multi_reg_i2c_probe(struct i2c_client *i2c,
-                 const struct i2c_device_id *id)
+                const struct i2c_device_id *id)
 {
     struct multi_reg_platform_data *pdata;
     struct regulator_config config = { };
@@ -264,7 +363,10 @@ static int multi_reg_i2c_probe(struct i2c_client *i2c,
             pinctrl_select_state(pinctrl, reset_output_high);
         }
     }
-
+    /*wangjie@camera add for iwc delay 1ms after reset high*/
+    if (is_project(25612) || is_project(25693) || is_project(25694)) {
+        mdelay(1);
+    }
     /*process the fan53870 wl2868 wl28681c IC*/
     pdata->regmap = devm_regmap_init_i2c(i2c, &multi_reg_regmap);
     if (IS_ERR(pdata->regmap)) {
@@ -276,6 +378,8 @@ static int multi_reg_i2c_probe(struct i2c_client *i2c,
     while(dev_info[index].mult_reg_slave_id != 0xFF){
         dev_info(&i2c->dev, "get product id of regulator(slaveId:0x%x)\n", dev_info[index].mult_reg_slave_id);
         i2c->addr = dev_info[index].mult_reg_slave_id;
+        /*wangjie@camera Avoid falling into an infinite loop when the dev_info array is greater than 2*/
+        access_time = 3;
         ret = regmap_read(pdata->regmap, dev_info[index].product_id_reg, &data);
         while(ret<0 && --access_time) {
             mdelay(2);
@@ -287,6 +391,8 @@ static int multi_reg_i2c_probe(struct i2c_client *i2c,
             continue;
         }
         if (data == dev_info[index].product_id) {
+            g_detected_product_id = data;
+            dev_info(&i2c->dev, "Detected product ID: 0x%02X\n", g_detected_product_id);
             break;
         }
         index += 1;
@@ -295,7 +401,7 @@ static int multi_reg_i2c_probe(struct i2c_client *i2c,
         dev_err(&i2c->dev, "No valid regulator IC.\n");
         return -ENODEV;
     }
-    dev_info(&i2c->dev, "find the regulator ic, slaveId:0x%x.\n", dev_info[index].mult_reg_slave_id);
+    dev_info(&i2c->dev, "find the regulator ic, slaveId:0x%x,product_id=0x%x\n", dev_info[index].mult_reg_slave_id,data);
 
     /*Common flow*/
     config.dev = &i2c->dev;
@@ -317,6 +423,10 @@ static int multi_reg_i2c_probe(struct i2c_client *i2c,
     }
     g_pdata = pdata;
     ret = device_create_file(&i2c->dev, &dev_attr_debug_i2c_ops);
+    if (g_detected_product_id == 0xd9) {
+        printk("sgm38120_hw_init enter\n");
+        sgm38120_hw_init();
+    }
     dev_info(&i2c->dev, "regulator probe end\n");
     return 0;
 }

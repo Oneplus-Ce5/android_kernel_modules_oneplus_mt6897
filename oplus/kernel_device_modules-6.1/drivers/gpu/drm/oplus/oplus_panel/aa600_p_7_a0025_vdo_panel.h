@@ -1,10 +1,10 @@
 #ifndef PANEL_AA600_P_7_A0025_H
 #define PANEL_AA600_P_7_A0025_H
 
-#define REGFLAG_CMD				0xFFFA
-#define REGFLAG_DELAY			0xFFFC
-#define REGFLAG_UDELAY			0xFFFB
-#define REGFLAG_END_OF_TABLE	0xFFFD
+#define REGFLAG_CMD             0xFFFA
+#define REGFLAG_DELAY           0xFFFC
+#define REGFLAG_UDELAY          0xFFFB
+#define REGFLAG_END_OF_TABLE    0xFFFD
 
 #define BRIGHTNESS_HALF         3515
 #define BRIGHTNESS_MAX          4094

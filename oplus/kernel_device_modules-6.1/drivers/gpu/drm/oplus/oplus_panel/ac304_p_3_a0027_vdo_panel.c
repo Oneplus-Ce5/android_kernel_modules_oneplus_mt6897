@@ -74,11 +74,11 @@ struct lcm {
 	bool hbm_wait;
 	int error;
 };
-
+static unsigned int temp_seed_mode = 0;
 extern unsigned int oplus_display_brightness;
 extern unsigned int oplus_max_normal_brightness;
 extern unsigned long seed_mode;
-static int current_fps = 60;
+static int current_fps = 120;
 static bool aod_state = false;
 
 #define MAX_NORMAL_BRIGHTNESS   3083
@@ -136,7 +136,7 @@ static void lcm_panel_init(struct lcm *ctx)
 
 	//DSC Setting(DSCv1.2 1080*2372分辨率、10Bit、1/2 Slice Width、4 Slice Height)
 	lcm_dcs_write_seq_static(ctx, 0x03,0x11);
-	lcm_dcs_write_seq_static(ctx, 0xA3,0x12,0x00,0x00,0xAB,0x30,0x80,0x09,0x44,0x04,0x38,0x00,0x04,0x02,0x1C,0x02,0x1C,0x02,0x00,0x01,0x87,0x00,0x20,0x00,0x77,0x00,0x07,0x00,0x06,0x10,0x00,0x19,0x6D,0x18,0x00,0x10,0xF0,0x07,0x10,0x20,0x00);
+	lcm_dcs_write_seq_static(ctx, 0xA3,0x12,0x00,0x00,0xAB,0x30,0x80,0x09,0x44,0x04,0x38,0x00,0x08,0x04,0x38,0x04,0x38,0x02,0x00,0x03,0x1C,0x00,0x20,0x00,0xF6,0x00,0x0F,0x00,0x0C,0x0D,0xB7,0x06,0x5C,0x18,0x00,0x10,0xF0,0x07,0x10,0x20,0x00);
 	lcm_dcs_write_seq_static(ctx, 0xB0,0x28);
 	lcm_dcs_write_seq_static(ctx, 0xA3,0x06,0x0F,0x0F,0x33,0x0E,0x1C,0x2A,0x38,0x46,0x54,0x62,0x69,0x70,0x77,0x79,0x7B,0x7D,0x7E,0x02,0x02,0x22,0x00,0x2A,0x40,0x2A,0xBE,0x3A,0xFC,0x3A,0xFA,0x3A,0xF8,0x3B,0x38,0x3B,0x78,0x3B,0xB6,0x4B,0xB6);
 	lcm_dcs_write_seq_static(ctx, 0xB0,0x50);
@@ -149,10 +149,16 @@ static void lcm_panel_init(struct lcm *ctx)
 	lcm_dcs_write_seq_static(ctx, 0x44,0x09,0x44);
 	lcm_dcs_write_seq_static(ctx, 0x35,0x00);
 	lcm_dcs_write_seq_static(ctx, 0x53,0x20);
-	//HBM off
-	lcm_dcs_write_seq_static(ctx, 0x51,0x0D,0xBB);
-	//60hz
-	lcm_dcs_write_seq_static(ctx, 0x86,0x12);
+	//HBM off & backlight off
+	lcm_dcs_write_seq_static(ctx, 0x51,0x00,0x00);
+	//set fps
+	if (current_fps == 60) {
+		lcm_dcs_write_seq_static(ctx, 0x86,0x12);
+	} else if (current_fps == 90) {
+		lcm_dcs_write_seq_static(ctx, 0x86,0x11);
+	} else if (current_fps == 120) {
+		lcm_dcs_write_seq_static(ctx, 0x86,0x10);
+	}
 	lcm_dcs_write_seq_static(ctx, 0x11);
 
 	usleep_range(120*1000, 121*1000);
@@ -169,16 +175,36 @@ static void lcm_panel_init(struct lcm *ctx)
 	lcm_dcs_write_seq_static(ctx, 0xB0,0x1E);
 	//swire pulse宽度normal区1.25H, AOD是0.75*4=3H
 	lcm_dcs_write_seq_static(ctx, 0xC0,0x00,0xF0);
-	lcm_dcs_write_seq_static(ctx, 0xB3,0x12,0x00,0x00,0x11,0x00,0x9F,0x00,0x31,0x08,0xC6,0x03,0x1A,0x00,0x5A,0x00,0x9F,0x00,0x04,0x02,0x00,0x7D,0x0F,0x12,0x14,0x00,0x00,0x02,0xAC);
+	lcm_dcs_write_seq_static(ctx, 0xB3,0x51,0x00,0x00,0x1F,0x01,0x3F,0x00,0x05,0x00,0x30,0x03,0x28,0x00,0x00,0x00,0x00,0x00,0x01,0x02,0x00,0x7D,0x0F,0x12,0x14,0x00,0x00,0x02,0x09);
 	lcm_dcs_write_seq_static(ctx, 0xB0,0x00);
 	lcm_dcs_write_seq_static(ctx, 0xC9,0x9F);
 	lcm_dcs_write_seq_static(ctx, 0xB0,0xF5);
 	//IRC ON
-	lcm_dcs_write_seq_static(ctx, 0xC9,0x01);
+	lcm_dcs_write_seq_static(ctx, 0xC9,0x20);
+	//long V TE
+	lcm_dcs_write_seq_static(ctx, 0xB0,0x08);
+	lcm_dcs_write_seq_static(ctx, 0xB2,0x70);
+	lcm_dcs_write_seq_static(ctx, 0xB0,0x34);
+	lcm_dcs_write_seq_static(ctx, 0xB2,0x00,0x00);
 	//MIPI tracking 1130M
-	lcm_dcs_write_seq_static(ctx, 0xBF,0x19,0x00,0xF7,0xFF,0xA0,0x33,0xEE);
+	lcm_dcs_write_seq_static(ctx, 0xBF,0x29,0x00,0x43,0xFF,0x03,0x11,0xF8);
+	lcm_dcs_write_seq_static(ctx, 0xB0,0x0C);
+	lcm_dcs_write_seq_static(ctx, 0xBF,0x20);
+	lcm_dcs_write_seq_static(ctx, 0xB0,0x14);
+	lcm_dcs_write_seq_static(ctx, 0xBF,0x01);
 	//LVD ON
 	lcm_dcs_write_seq_static(ctx, 0xF7,0xFC,0xA2,0x02,0x77,0x01,0x7C,0x37,0x07);
+
+	lcm_dcs_write_seq_static(ctx, 0xB0,0xE5);
+	lcm_dcs_write_seq_static(ctx, 0xC9,0x1A,0x13,0x0B,0x07,0x1D,0x15,0x0D,0x06,0x17,0x12,0x0B,0x06);
+	lcm_dcs_write_seq_static(ctx, 0xB0,0xE3);
+	lcm_dcs_write_seq_static(ctx, 0xC9,0x7F,0x00);
+	lcm_dcs_write_seq_static(ctx, 0xC9,0x1F,0xA2,0x2A);
+	lcm_dcs_write_seq_static(ctx, 0xB0,0xF1);
+	lcm_dcs_write_seq_static(ctx, 0xC9,0xFF,0xE6,0xC8,0x87);
+
+	lcm_dcs_write_seq_static(ctx, 0xB0,0x5A);
+	lcm_dcs_write_seq_static(ctx, 0xC5,0x03,0xB0);
 
 	lcm_dcs_write_seq_static(ctx, 0xF0,0xA5,0xA5);
 	lcm_dcs_write_seq_static(ctx, 0x29);
@@ -389,17 +415,28 @@ static int lcm_enable(struct drm_panel *panel)
 }
 
 #define FRAME_WIDTH             (1080)
-#define FRAME_HEIGHT            (2372)
-#define HFP                     (172)
-#define HBP                     (24)
+#define FRAME_HEIGHT            (2376)
+#define HFP                     (164)
+#define HBP                     (32)
 #define HSA                     (4)
-#define VFP_60HZ                (2496)
-#define VFP_90HZ                (864)
-#define VFP_120HZ               (48)
+#define VFP_60HZ                (2492)
+#define VFP_90HZ                (860)
+#define VFP_120HZ               (44)
 #define VBP                     (24)
 #define VSA                     (4)
 
-static const struct drm_display_mode disp_mode_60Hz = {
+#define HFP_30HZ                (2092)
+#define HBP_30HZ                (32)
+#define HSA_30HZ                (4)
+#define VFP_30HZ                (44)
+#define VBP_30HZ                (24)
+#define VSA_30HZ                (4)
+
+static u32 fake_heigh = 2372;
+static u32 fake_width = 1080;
+static bool need_fake_resolution;
+
+static struct drm_display_mode disp_mode_60Hz = {
 	.clock = ((FRAME_WIDTH + HFP + HBP + HSA) * (FRAME_HEIGHT + VFP_60HZ + VBP + VSA) * 60) / 1000,
 	.hdisplay = FRAME_WIDTH,
 	.hsync_start = FRAME_WIDTH + HFP,
@@ -411,7 +448,7 @@ static const struct drm_display_mode disp_mode_60Hz = {
 	.vtotal = FRAME_HEIGHT + VFP_60HZ + VSA + VBP,
 };
 
-static const struct drm_display_mode disp_mode_90Hz = {
+static struct drm_display_mode disp_mode_90Hz = {
 	.clock = ((FRAME_WIDTH + HFP + HBP + HSA) * (FRAME_HEIGHT + VFP_90HZ + VBP + VSA) * 90) / 1000,
 	.hdisplay = FRAME_WIDTH,
 	.hsync_start = FRAME_WIDTH + HFP,
@@ -423,7 +460,7 @@ static const struct drm_display_mode disp_mode_90Hz = {
 	.vtotal = FRAME_HEIGHT + VFP_90HZ + VSA + VBP,
 };
 
-static const struct drm_display_mode disp_mode_120Hz = {
+static struct drm_display_mode disp_mode_120Hz = {
 	.clock = ((FRAME_WIDTH + HFP + HBP + HSA) * (FRAME_HEIGHT + VFP_120HZ + VBP + VSA) * 120) / 1000,
 	.hdisplay = FRAME_WIDTH,
 	.hsync_start = FRAME_WIDTH + HFP,
@@ -433,6 +470,18 @@ static const struct drm_display_mode disp_mode_120Hz = {
 	.vsync_start = FRAME_HEIGHT + VFP_120HZ,
 	.vsync_end = FRAME_HEIGHT + VFP_120HZ + VSA,
 	.vtotal = FRAME_HEIGHT + VFP_120HZ + VSA + VBP,
+};
+
+static struct drm_display_mode disp_mode_30Hz = {
+	.clock = ((FRAME_WIDTH + HFP_30HZ + HBP_30HZ + HSA_30HZ) * (FRAME_HEIGHT + VFP_30HZ + VBP_30HZ + VSA_30HZ) * 30) / 1000,
+	.hdisplay = FRAME_WIDTH,
+	.hsync_start = FRAME_WIDTH + HFP_30HZ,
+	.hsync_end = FRAME_WIDTH + HFP_30HZ + HSA_30HZ,
+	.htotal = FRAME_WIDTH + HFP_30HZ + HSA_30HZ + HBP_30HZ,
+	.vdisplay = FRAME_HEIGHT,
+	.vsync_start = FRAME_HEIGHT + VFP_30HZ,
+	.vsync_end = FRAME_HEIGHT + VFP_30HZ + VSA_30HZ,
+	.vtotal = FRAME_HEIGHT + VFP_30HZ + VSA_30HZ + VBP_30HZ,
 };
 
 static struct mtk_panel_params ext_params_60Hz = {
@@ -461,18 +510,18 @@ static struct mtk_panel_params ext_params_60Hz = {
 	.esd_check_enable = 1,
 	.esd_check_repeatedly_cnt = 4,
 	.lcm_esd_check_table[0] = {
-		.cmd = 0xB1, .count = 1, .para_list[0] = 0x06,
-	},
-	.lcm_esd_check_table[1] = {
 		.cmd = 0x03, .count = 1, .para_list[0] = 0x11,
 	},
-	.lcm_esd_check_table[2] = {
+	.lcm_esd_check_table[1] = {
 		.cmd = 0xA2, .count = 4, .para_list[0] = 0x12, .para_list[1] = 0x00, .para_list[2] = 0x00, .para_list[3] = 0xAB,
 	},
-	.lcm_esd_check_table[3] = {
-	.cmd = 0x0A, .count = 1, .para_list[0] = 0x9C,
+	.lcm_esd_check_table[2] = {
+		.cmd = 0x0A, .count = 1, .para_list[0] = 0x9C,
 	},
-
+	.lcm_esd_check_table[3] = {
+		.cmd = 0xB1, .count = 1, .para_list[0] = 0x06,
+	},
+	.color_vivid_status = true,
 	.vendor = "AC304_A0027",
 	.manufacture = "P_3",
 
@@ -483,10 +532,11 @@ static struct mtk_panel_params ext_params_60Hz = {
 	.oplus_uiready_before_time = 17,
 	.lcm_color_mode = MTK_DRM_COLOR_MODE_DISPLAY_P3,
 
+	.panel_bpp = 10,
 	.dsc_params = {
 		.enable = 1,
 		.ver = 18,
-		.slice_mode = 1,
+		.slice_mode = 0,
 		.rgb_swap = 0,
 		.dsc_cfg = 40,
 		.rct_on = 1,
@@ -494,19 +544,19 @@ static struct mtk_panel_params ext_params_60Hz = {
 		.dsc_line_buf_depth = 11,
 		.bp_enable = 1,
 		.bit_per_pixel = 128,
-		.pic_height = 2372,
+		.pic_height = 2376,
 		.pic_width = 1080,
-		.slice_height = 4,
-		.slice_width = 540,
-		.chunk_size = 540,
+		.slice_height = 8,
+		.slice_width = 1080,
+		.chunk_size = 1080,
 		.xmit_delay = 512,
-		.dec_delay = 391,
+		.dec_delay = 796,
 		.scale_value = 32,
-		.increment_interval = 119,
-		.decrement_interval = 7,
-		.line_bpg_offset = 6,
-		.nfl_bpg_offset = 4096,
-		.slice_bpg_offset = 6509,
+		.increment_interval = 246,
+		.decrement_interval = 15,
+		.line_bpg_offset = 12,
+		.nfl_bpg_offset = 3511,
+		.slice_bpg_offset = 1628,
 		.initial_offset = 6144,
 		.final_offset = 4336,
 		.flatness_minqp = 7,
@@ -553,18 +603,18 @@ static struct mtk_panel_params ext_params_90Hz = {
 	.esd_check_enable = 1,
 	.esd_check_repeatedly_cnt = 4,
 	.lcm_esd_check_table[0] = {
-		.cmd = 0xB1, .count = 1, .para_list[0] = 0x06,
-	},
-	.lcm_esd_check_table[1] = {
 		.cmd = 0x03, .count = 1, .para_list[0] = 0x11,
 	},
-	.lcm_esd_check_table[2] = {
+	.lcm_esd_check_table[1] = {
 		.cmd = 0xA2, .count = 4, .para_list[0] = 0x12, .para_list[1] = 0x00, .para_list[2] = 0x00, .para_list[3] = 0xAB,
 	},
-	.lcm_esd_check_table[3] = {
-	.cmd = 0x0A, .count = 1, .para_list[0] = 0x9C,
+	.lcm_esd_check_table[2] = {
+		.cmd = 0x0A, .count = 1, .para_list[0] = 0x9C,
 	},
-
+	.lcm_esd_check_table[3] = {
+		.cmd = 0xB1, .count = 1, .para_list[0] = 0x06,
+	},
+	.color_vivid_status = true,
 	.vendor = "AC304_A0027",
 	.manufacture = "P_3",
 
@@ -575,10 +625,11 @@ static struct mtk_panel_params ext_params_90Hz = {
 	.oplus_uiready_before_time = 17,
 	.lcm_color_mode = MTK_DRM_COLOR_MODE_DISPLAY_P3,
 
+	.panel_bpp = 10,
 	.dsc_params = {
 		.enable = 1,
 		.ver = 18,
-		.slice_mode = 1,
+		.slice_mode = 0,
 		.rgb_swap = 0,
 		.dsc_cfg = 40,
 		.rct_on = 1,
@@ -586,19 +637,19 @@ static struct mtk_panel_params ext_params_90Hz = {
 		.dsc_line_buf_depth = 11,
 		.bp_enable = 1,
 		.bit_per_pixel = 128,
-		.pic_height = 2372,
+		.pic_height = 2376,
 		.pic_width = 1080,
-		.slice_height = 4,
-		.slice_width = 540,
-		.chunk_size = 540,
+		.slice_height = 8,
+		.slice_width = 1080,
+		.chunk_size = 1080,
 		.xmit_delay = 512,
-		.dec_delay = 391,
+		.dec_delay = 796,
 		.scale_value = 32,
-		.increment_interval = 119,
-		.decrement_interval = 7,
-		.line_bpg_offset = 6,
-		.nfl_bpg_offset = 4096,
-		.slice_bpg_offset = 6509,
+		.increment_interval = 246,
+		.decrement_interval = 15,
+		.line_bpg_offset = 12,
+		.nfl_bpg_offset = 3511,
+		.slice_bpg_offset = 1628,
 		.initial_offset = 6144,
 		.final_offset = 4336,
 		.flatness_minqp = 7,
@@ -648,18 +699,18 @@ static struct mtk_panel_params ext_params_120Hz = {
 	.esd_check_enable = 1,
 	.esd_check_repeatedly_cnt = 4,
 	.lcm_esd_check_table[0] = {
-		.cmd = 0xB1, .count = 1, .para_list[0] = 0x06,
-	},
-	.lcm_esd_check_table[1] = {
 		.cmd = 0x03, .count = 1, .para_list[0] = 0x11,
 	},
-	.lcm_esd_check_table[2] = {
+	.lcm_esd_check_table[1] = {
 		.cmd = 0xA2, .count = 4, .para_list[0] = 0x12, .para_list[1] = 0x00, .para_list[2] = 0x00, .para_list[3] = 0xAB,
 	},
-	.lcm_esd_check_table[3] = {
-	.cmd = 0x0A, .count = 1, .para_list[0] = 0x9C,
+	.lcm_esd_check_table[2] = {
+		.cmd = 0x0A, .count = 1, .para_list[0] = 0x9C,
 	},
-
+	.lcm_esd_check_table[3] = {
+		.cmd = 0xB1, .count = 1, .para_list[0] = 0x06,
+	},
+	.color_vivid_status = true,
 	.vendor = "AC304_A0027",
 	.manufacture = "P_3",
 
@@ -670,10 +721,11 @@ static struct mtk_panel_params ext_params_120Hz = {
 	.oplus_uiready_before_time = 17,
 	.lcm_color_mode = MTK_DRM_COLOR_MODE_DISPLAY_P3,
 
+	.panel_bpp = 10,
 	.dsc_params = {
 		.enable = 1,
 		.ver = 18,
-		.slice_mode = 1,
+		.slice_mode = 0,
 		.rgb_swap = 0,
 		.dsc_cfg = 40,
 		.rct_on = 1,
@@ -681,19 +733,95 @@ static struct mtk_panel_params ext_params_120Hz = {
 		.dsc_line_buf_depth = 11,
 		.bp_enable = 1,
 		.bit_per_pixel = 128,
-		.pic_height = 2372,
+		.pic_height = 2376,
 		.pic_width = 1080,
-		.slice_height = 4,
-		.slice_width = 540,
-		.chunk_size = 540,
+		.slice_height = 8,
+		.slice_width = 1080,
+		.chunk_size = 1080,
 		.xmit_delay = 512,
-		.dec_delay = 391,
+		.dec_delay = 796,
 		.scale_value = 32,
-		.increment_interval = 119,
-		.decrement_interval = 7,
-		.line_bpg_offset = 6,
-		.nfl_bpg_offset = 4096,
-		.slice_bpg_offset = 6509,
+		.increment_interval = 246,
+		.decrement_interval = 15,
+		.line_bpg_offset = 12,
+		.nfl_bpg_offset = 3511,
+		.slice_bpg_offset = 1628,
+		.initial_offset = 6144,
+		.final_offset = 4336,
+		.flatness_minqp = 7,
+		.flatness_maxqp = 16,
+		.rc_model_size = 8192,
+		.rc_edge_factor = 6,
+		.rc_quant_incr_limit0 = 15,
+		.rc_quant_incr_limit1 = 15,
+		.rc_tgt_offset_hi = 3,
+		.rc_tgt_offset_lo = 3,
+		.ext_pps_cfg = {
+			.enable = 1,
+			.rc_buf_thresh = epd8820_vdo_dphy_buf_thresh,
+			.range_min_qp = epd8820_vdo_dphy_range_min_qp,
+			.range_max_qp = epd8820_vdo_dphy_range_max_qp,
+			.range_bpg_ofs = epd8820_vdo_dphy_range_bpg_ofs,
+			},
+	},
+};
+
+static struct mtk_panel_params ext_params_30Hz = {
+	.pll_clk = 565,
+	.data_rate = 1130,
+	.change_fps_by_vfp_send_cmd = 1,
+	.dyn_fps = {
+		.switch_en = 1,
+		.vact_timing_fps = 30,
+	},
+	.dyn = {
+		.switch_en = 0,
+		.pll_clk = 572,
+		.data_rate = 1144,
+		.hfp = 148,
+		.vfp = VFP_30HZ,
+		.vsa = VSA_30HZ,
+		.vbp = VBP_30HZ,
+		.hsa = HSA_30HZ,
+		.hbp = HBP_30HZ,
+	},
+	.output_mode = MTK_PANEL_DSC_SINGLE_PORT,
+	.color_vivid_status = true,
+	.vendor = "AC304_A0027",
+	.manufacture = "P_3",
+
+	.oplus_ofp_need_keep_apart_backlight = true,
+	.oplus_ofp_hbm_on_delay = 11,
+	.oplus_ofp_pre_hbm_off_delay = 2,
+	.oplus_ofp_hbm_off_delay = 11,
+	.oplus_uiready_before_time = 17,
+	.lcm_color_mode = MTK_DRM_COLOR_MODE_DISPLAY_P3,
+
+	.panel_bpp = 10,
+	.dsc_params = {
+		.enable = 1,
+		.ver = 18,
+		.slice_mode = 0,
+		.rgb_swap = 0,
+		.dsc_cfg = 40,
+		.rct_on = 1,
+		.bit_per_channel = 10,
+		.dsc_line_buf_depth = 11,
+		.bp_enable = 1,
+		.bit_per_pixel = 128,
+		.pic_height = 2376,
+		.pic_width = 1080,
+		.slice_height = 8,
+		.slice_width = 1080,
+		.chunk_size = 1080,
+		.xmit_delay = 512,
+		.dec_delay = 796,
+		.scale_value = 32,
+		.increment_interval = 246,
+		.decrement_interval = 15,
+		.line_bpg_offset = 12,
+		.nfl_bpg_offset = 3511,
+		.slice_bpg_offset = 1628,
 		.initial_offset = 6144,
 		.final_offset = 4336,
 		.flatness_minqp = 7,
@@ -720,10 +848,76 @@ static int panel_ata_check(struct drm_panel *panel)
 	return 1;
 }
 
+static int lcm_get_virtual_heigh(void)
+{
+	return FRAME_HEIGHT;
+}
+
+static int lcm_get_virtual_width(void)
+{
+	return FRAME_WIDTH;
+}
+
+static void check_is_need_fake_resolution(struct device *dev)
+{
+	unsigned int ret = 0;
+
+	ret = of_property_read_u32(dev->of_node, "fake-heigh", &fake_heigh);
+	if (ret)
+		need_fake_resolution = false;
+	ret = of_property_read_u32(dev->of_node, "fake-width", &fake_width);
+	if (ret)
+		need_fake_resolution = false;
+	if (fake_heigh > 0 && fake_heigh < FRAME_HEIGHT)
+		need_fake_resolution = true;
+	if (fake_width > 0 && fake_width < FRAME_WIDTH)
+		need_fake_resolution = true;
+
+	DISP_INFO("need_fake_resolution:%d,%s-\n", need_fake_resolution,__func__);
+}
+
+static void change_drm_disp_mode_params(struct drm_display_mode *mode)
+{
+	int vtotal = mode->vtotal;
+	int htotal = mode->htotal;
+	int fps = mode->clock * 1000 / vtotal / htotal;
+
+	if (fake_heigh > 0 && fake_heigh < FRAME_HEIGHT) {
+		mode->vsync_start = mode->vsync_start - mode->vdisplay
+					+ fake_heigh;
+		mode->vsync_end = mode->vsync_end - mode->vdisplay + fake_heigh;
+		mode->vtotal = mode->vtotal - mode->vdisplay + fake_heigh;
+		mode->vdisplay = fake_heigh;
+	}
+	if (fake_width > 0 && fake_width < FRAME_WIDTH) {
+		mode->hsync_start = mode->hsync_start - mode->hdisplay
+					+ fake_width;
+		mode->hsync_end = mode->hsync_end - mode->hdisplay + fake_width;
+		mode->htotal = mode->htotal - mode->hdisplay + fake_width;
+		mode->hdisplay = fake_width;
+	}
+
+	if (fps > 100)
+		fps = 120;
+	else if (fps > 70)
+		fps = 90;
+	else if (fps > 40)
+		fps = 60;
+	else
+		fps = 30;
+	mode->clock = fps * mode->vtotal * mode->htotal / 1000;
+	mode->clock += 1;
+
+	DISP_INFO("mode->vdisplay:%d,%s-\n",mode->vdisplay, __func__);
+}
+
+static int bl_demura_mode = 5;
 static int lcm_setbacklight_cmdq(void *dsi, dcs_write_gce cb, void *handle, unsigned int level)
 {
-unsigned int mapped_level = 0;
+	unsigned int mapped_level = 0;
 	unsigned char bl_level[] = {0x51, 0x03, 0xFF};
+	int index = 13;
+	int i = 0;
 
 	if (!dsi || !cb) {
 		return -EINVAL;
@@ -755,13 +949,62 @@ unsigned int mapped_level = 0;
 	DISP_ERR("ac304_p_3_a0027 backlight = %d bl_level[1]=%x, bl_level[2]=%x\n", level, bl_level[1], bl_level[2]);
 	oplus_display_brightness = level;
 	lcdinfo_notify(LCM_BRIGHTNESS_TYPE, &level);
+
+	/* demura switch */
+	if ((level > 1) && (level < 1147) && (bl_demura_mode != 0)) {
+		bl_demura_mode = 0;
+		index = sizeof(dsi_demura0_bl) / sizeof(struct LCM_setting_table);
+		for (i = 0; i < index; i++){
+			cb(dsi, handle, dsi_demura0_bl[i].para_list, dsi_demura0_bl[i].count);
+		}
+		pr_info("demura DBV switch to bl_demura_mode%d\n", bl_demura_mode);
+	} else if ((level >= 1147) && (level <= 4094) && (bl_demura_mode != 1)) {
+		bl_demura_mode = 1;
+		index = sizeof(dsi_demura1_bl) / sizeof(struct LCM_setting_table);
+		for (i = 0; i < index; i++){
+			cb(dsi, handle, dsi_demura1_bl[i].para_list, dsi_demura1_bl[i].count);
+		}
+		pr_info("demura DBV switch to bl_demura_mode%d\n", bl_demura_mode);
+	}
+
 	return 0;
 }
+
+static int panel_set_seed(void *dsi, dcs_write_gce cb, void *handle, unsigned int mode)
+{
+	unsigned int i = 0;
+	pr_info("[DISP][INFO][%s: mode=%d\n", __func__, mode);
+	if (!dsi || !cb) {
+		pr_err("Invalid params\n");
+		return -EINVAL;
+	}
+
+	temp_seed_mode = mode;
+
+	switch(mode) {
+		case NATURAL:
+			for(i = 0; i < sizeof(dsi_set_seed_natural)/sizeof(struct LCM_setting_table); i++) {
+				cb(dsi, handle, dsi_set_seed_natural[i].para_list, dsi_set_seed_natural[i].count);
+			}
+		break;
+		case EXPERT:
+			for(i = 0; i < sizeof(dsi_set_seed_expert)/sizeof(struct LCM_setting_table); i++) {
+				cb(dsi, handle, dsi_set_seed_expert[i].para_list, dsi_set_seed_expert[i].count);
+			}
+		break;
+		default:
+		break;
+	}
+	return 0;
+}
+
 
 static int oplus_esd_backlight_recovery(void *dsi, dcs_write_gce cb, void *handle)
 {
 	unsigned int level = oplus_display_brightness;
 	unsigned char esd_bl_level[] = {0x51, 0x03, 0xFF};
+	int index = 13;
+	int i = 0;
 
 	if (!dsi || !cb) {
 		return -EINVAL;
@@ -772,6 +1015,20 @@ static int oplus_esd_backlight_recovery(void *dsi, dcs_write_gce cb, void *handl
 	cb(dsi, handle, esd_bl_level, ARRAY_SIZE(esd_bl_level));
 	pr_info("esd_bl_level[1]=%x, esd_bl_level[2]=%x\n", esd_bl_level[1], esd_bl_level[2]);
 
+	if ((level > 1) && (level < 1147)) {
+		bl_demura_mode = 0;
+		index = sizeof(dsi_demura0_bl) / sizeof(struct LCM_setting_table);
+		for (i = 0; i < index; i++){
+			cb(dsi, handle, dsi_demura0_bl[i].para_list, dsi_demura0_bl[i].count);
+		}
+	} else if ((level >= 1147) && (level <= 4094)) {
+		bl_demura_mode = 1;
+		index = sizeof(dsi_demura1_bl) / sizeof(struct LCM_setting_table);
+		for (i = 0; i < index; i++){
+			cb(dsi, handle, dsi_demura1_bl[i].para_list, dsi_demura1_bl[i].count);
+		}
+	}
+	pr_info("level=%d, bl_demura_mode=%d\n", level, bl_demura_mode);
 	return 0;
 }
 
@@ -798,34 +1055,6 @@ static int lcm_set_hbm(void *dsi, dcs_write_gce cb,
 	}
 	return 0;
 }
-
-//static unsigned int getBeta(unsigned int level)
-//{
-//	unsigned int Beta = 0;
-//	if (level <= 0x481) {
-//		Beta = 0x00;
-//	} else if (level >= 0x482 && level < 0x74E) {
-//		Beta = 2048 * (level - 1154) / (1870 - 1154);
-//	} else if (level >= 0x74E && level <= 0xDBB) {
-//		Beta = (2304 - 2048) * (level - 1870) / (3515 - 1870) + 2048;
-//	} else if (level <= 0xFFE) {
-//		Beta = (2304 - 2048) * (level - 3515) / (4094 - 3515) + 2304;
-//	}
-//	return Beta;
-//}
-
-//static unsigned int getAlpha(unsigned int level)
-//{
-//	unsigned int Alpha = 0;
-//	if (level <= 0x481) {
-//		Alpha = 0xEF6;
-//	} else if (level >= 0x482 && level < 0xDBB) {
-//		Alpha = 0xE72;
-//	} else if (level <= 0xFFE) {
-//		Alpha = (4095 - 3698) * (level - 3515) / (4095 - 3515) + 3698;
-//	}
-//	return Alpha;
-//}
 
 static int oplus_ofp_set_lhbm_pressed_icon_single(struct drm_panel *panel, void *dsi,
 		dcs_write_gce cb, void *handle, bool en)
@@ -929,7 +1158,8 @@ static int panel_doze_disable(struct drm_panel *panel, void *dsi, dcs_write_gce 
 		}
 	}
 	aod_state = false;
-
+	if (temp_seed_mode)
+		panel_set_seed(dsi, cb, handle, temp_seed_mode);
 	pr_info("%s:success\n", __func__);
 	return 0;
 }
@@ -938,10 +1168,21 @@ static int panel_doze_disable(struct drm_panel *panel, void *dsi, dcs_write_gce 
 static int panel_doze_enable(struct drm_panel *panel, void *dsi, dcs_write_gce cb, void *handle)
 {
 	unsigned int i = 0;
-    unsigned int cmd;
+	unsigned int cmd;
+	unsigned int reg_count = 0;
 	aod_state = true;
+	struct LCM_setting_table *lhbm_pressed_icon_off_cmd = NULL;
 	if (!panel || !dsi) {
 		pr_err("Invalid dsi params\n");
+	}
+
+	if(oplus_ofp_local_hbm_is_enabled() && oplus_ofp_get_hbm_state()) {
+		reg_count = sizeof(lcm_lhbm_off_setting) / sizeof(struct LCM_setting_table);
+		lhbm_pressed_icon_off_cmd = lcm_lhbm_off_setting;
+		for (i = 0; i < reg_count; i++) {
+			cb(dsi, handle, lhbm_pressed_icon_off_cmd[i].para_list, lhbm_pressed_icon_off_cmd[i].count);
+		}
+		OFP_INFO("should off hbm\n");
 	}
 
 	for (i = 0; i < (sizeof(AOD_on_setting)/sizeof(struct LCM_setting_table)); i++) {
@@ -961,7 +1202,6 @@ static int panel_doze_enable(struct drm_panel *panel, void *dsi, dcs_write_gce c
 				}
 		}
 	}
-
 	pr_info("%s:success\n", __func__);
 	return 0;
 }
@@ -981,6 +1221,110 @@ static int panel_set_aod_light_mode(void *dsi, dcs_write_gce cb, void *handle, u
 	}
 	pr_info("%s:success %d !\n", __func__, level);
 
+	return 0;
+}
+
+static struct vdo_aod_params vdo_aod_on = {
+	.porch_change_flag = 0x03,
+	.dst_hfp = 2092,
+	.dst_vfp = 44, //30fps
+	.mode_idx = FHD_SDC30,
+	.change_mmclk = true,
+	.vdo_aod_cmd_table[0]={2, {0x90,0x41}},
+	.vdo_aod_cmd_table[1]={5, {0x51,0x00,0x00,0x0F,0xFE}},
+};
+
+
+static struct vdo_aod_params vdo_aod_to_120hz_unlocking = {
+	.porch_change_flag = 0x03,
+	.dst_hfp = 164,
+	.dst_vfp = 44,
+	.mode_idx = 0,
+	.change_mmclk = true,
+	.vdo_aod_cmd_table[0]={2, {0x90,0x40}},
+	.vdo_aod_cmd_table[1]={3, {0x51, 0x00, 0x00}},
+
+};
+
+static struct vdo_aod_params vdo_aod_to_120hz = {
+        .porch_change_flag = 0x03,
+        .dst_hfp = 164,
+        .dst_vfp = 44,
+        .mode_idx = 0,
+        .change_mmclk = true,
+        .vdo_aod_cmd_table[0]={2, {0x90,0x40}},
+};
+
+static struct vdo_aod_params vdo_aod_to_90hz_unlocking = {
+        .porch_change_flag = 0x03,
+        .dst_hfp = 164,
+        .dst_vfp = 860,
+        .mode_idx = 1,
+        .change_mmclk = true,
+        .vdo_aod_cmd_table[0]={2, {0x90,0x40}},
+	.vdo_aod_cmd_table[1]={3, {0x51, 0x00, 0x00}},
+};
+
+static struct vdo_aod_params vdo_aod_to_90hz = {
+	.porch_change_flag = 0x03,
+	.dst_hfp = 164,
+	.dst_vfp = 860,
+	.mode_idx = 1,
+	.change_mmclk = true,
+	.vdo_aod_cmd_table[0]={2, {0x90,0x40}},
+};
+
+static struct vdo_aod_params vdo_aod_to_60hz = {
+	.porch_change_flag = 0x03,
+	.dst_hfp = 164,
+	.dst_vfp = 2492,
+	.mode_idx = 2,
+	.change_mmclk = true,
+	.vdo_aod_cmd_table[0]={2, {0x90,0x40}},
+
+};
+
+static struct vdo_aod_params vdo_aod_to_60hz_unlocking = {
+        .porch_change_flag = 0x03,
+        .dst_hfp = 164,
+        .dst_vfp = 2492,
+        .mode_idx = 2,
+        .change_mmclk = true,
+        .vdo_aod_cmd_table[0]={2, {0x90,0x40}},
+	.vdo_aod_cmd_table[1]={3, {0x51, 0x00, 0x00}},
+};
+
+static int mtk_get_vdo_aod_param(int aod_en, struct vdo_aod_params **vdo_aod_param)
+{
+	static int mode_id_before_aod = 120;
+	if (aod_en) {
+		*vdo_aod_param = &vdo_aod_on;
+		mode_id_before_aod = current_fps;
+	} else {
+		if (mode_id_before_aod == 60) {
+			if (oplus_ofp_get_aod_unlocking())
+				*vdo_aod_param = &vdo_aod_to_60hz_unlocking;
+			else {
+				*vdo_aod_param = &vdo_aod_to_60hz;
+				OFP_INFO("%s:before mode_id %d\n", __func__, mode_id_before_aod);
+			}
+		} else if (mode_id_before_aod == 90) {
+			if (oplus_ofp_get_aod_unlocking())
+				*vdo_aod_param = &vdo_aod_to_90hz_unlocking;
+			else {
+				*vdo_aod_param = &vdo_aod_to_90hz;
+				OFP_INFO("%s:before mode_id %d\n", __func__, mode_id_before_aod);
+			}
+		} else {
+			if(oplus_ofp_get_aod_unlocking())
+				*vdo_aod_param = &vdo_aod_to_120hz_unlocking;
+			else {
+				*vdo_aod_param = &vdo_aod_to_120hz;
+				OFP_INFO("%s:before mode_id %d\n", __func__, mode_id_before_aod);
+			}
+		}
+	}
+	OFP_INFO("%s:aod_en %d, mode_id %d, unlocking =%d\n", __func__, aod_en, current_fps, oplus_ofp_get_aod_unlocking());
 	return 0;
 }
 
@@ -1027,6 +1371,8 @@ static int lcm_panel_poweron(struct drm_panel *panel)
 	if (ret < 0)
 		lcm_unprepare(panel);
 
+	bl_demura_mode = 5;
+
 	DISP_ERR("%s: ac304_p_3_a0027 poweron Successful\n", __func__);
 	return 0;
 }
@@ -1042,6 +1388,12 @@ static int lcm_panel_poweroff(struct drm_panel *panel)
 	pr_info("%s: ac304_p_3_a0027 lcm ctx->prepared %d\n", __func__, ctx->prepared);
 
 	// set reset 0
+	ctx->reset_gpio = devm_gpiod_get(ctx->dev, "reset", GPIOD_OUT_HIGH);
+	if (IS_ERR(ctx->reset_gpio)) {
+		dev_info(ctx->dev, "%s: cannot get reset_gpio %ld\n",
+			__func__, PTR_ERR(ctx->reset_gpio));
+		return PTR_ERR(ctx->reset_gpio);
+	}
 	gpiod_set_value(ctx->reset_gpio, 0);
 	devm_gpiod_put(ctx->dev, ctx->reset_gpio);
 	usleep_range(5000, 5100);
@@ -1121,9 +1473,46 @@ static int mtk_panel_ext_param_set(struct drm_panel *panel,
 	}else if (m_vrefresh == 120) {
 		ext->params = &ext_params_120Hz;
 		current_fps = 120;
+	} else if (m_vrefresh == 30) {
+		ext->params = &ext_params_30Hz;
+		current_fps = 30;
 	} else {
 		ret = 1;
 	}
+
+	return ret;
+}
+
+static int mtk_panel_ext_param_get(struct drm_panel *panel,
+		struct drm_connector *connector,
+		struct mtk_panel_params **ext_param,
+		unsigned int id)
+{
+	struct drm_display_mode *m = get_mode_by_id(connector, id);
+	int m_vrefresh = 0;
+	int ret = 0;
+
+	if (m == NULL) {
+		DISP_ERR("ac304_p_3_a0027 %s display_mode m = NULL!\n", __func__);
+		return -EINVAL;
+	}
+
+	m_vrefresh = drm_mode_vrefresh(m);
+
+	if (m_vrefresh == 60) {
+		*ext_param = &ext_params_60Hz;
+	} else if (m_vrefresh == 90) {
+		*ext_param = &ext_params_90Hz;
+	} else if (m_vrefresh == 120) {
+		*ext_param = &ext_params_120Hz;
+	} else {
+		*ext_param = &ext_params_60Hz;
+	}
+
+	if (*ext_param)
+		DISP_DEBUG("ac304_p_3_a0027 data_rate:%d\n", (*ext_param)->data_rate);
+	else
+		DISP_ERR("ac304_p_3_a0027 ext_param is NULL;\n");
 
 	return ret;
 }
@@ -1132,7 +1521,7 @@ static int lcm_esd_check_multipage_pre(void *dsi, dcs_write_gce cb, void *handle
 {
 	int j = 0;
 
-	if (i != 0)
+	if (i != 3)
 		return 0;
 
 	for (j = 0; j < sizeof(esd_check_multipage_pre)/sizeof(struct LCM_setting_table); j++) {
@@ -1150,6 +1539,7 @@ static struct mtk_panel_funcs ext_funcs = {
 	.panel_reset = lcm_panel_reset,
 	.ata_check = panel_ata_check,
 	.ext_param_set = mtk_panel_ext_param_set,
+	.ext_param_get = mtk_panel_ext_param_get,
 	//.mode_switch = mode_switch,
 	.set_hbm = lcm_set_hbm,
 	//.hbm_set_cmdq = panel_hbm_set_cmdq,
@@ -1163,12 +1553,23 @@ static struct mtk_panel_funcs ext_funcs = {
 	.hbm_set_state = panel_hbm_set_state,
 	.hbm_get_wait_state = panel_hbm_get_wait_state,
 	.hbm_set_wait_state = panel_hbm_set_wait_state,
+	.get_virtual_heigh = lcm_get_virtual_heigh,
+	.get_virtual_width = lcm_get_virtual_width,
+	.set_seed = panel_set_seed,
+	.get_vdo_aod_param = mtk_get_vdo_aod_param,
 };
 
 static int lcm_get_modes(struct drm_panel *panel,
 					struct drm_connector *connector)
 {
-	struct drm_display_mode *mode[3];
+	struct drm_display_mode *mode[4];
+
+	if (need_fake_resolution) {
+		change_drm_disp_mode_params(&disp_mode_60Hz);
+		change_drm_disp_mode_params(&disp_mode_90Hz);
+		change_drm_disp_mode_params(&disp_mode_120Hz);
+		change_drm_disp_mode_params(&disp_mode_30Hz);
+	}
 
 	mode[0] = drm_mode_duplicate(connector->dev, &disp_mode_60Hz);
 	if (!mode[0]) {
@@ -1176,7 +1577,7 @@ static int lcm_get_modes(struct drm_panel *panel,
 		return -ENOMEM;
 	}
 	drm_mode_set_name(mode[0]);
-	mode[0]->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
+	mode[0]->type = DRM_MODE_TYPE_DRIVER;
 	drm_mode_probed_add(connector, mode[0]);
 	pr_info("%s clock=%d,htotal=%d,vtotal=%d,hskew=%d,vrefresh=%d\n", __func__, mode[0]->clock, mode[0]->htotal,
 		mode[0]->vtotal, mode[0]->hskew, drm_mode_vrefresh(mode[0]));
@@ -1196,9 +1597,17 @@ static int lcm_get_modes(struct drm_panel *panel,
 		return -ENOMEM;
 	}
 	drm_mode_set_name(mode[2]);
-	mode[2]->type = DRM_MODE_TYPE_DRIVER;
+	mode[2]->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
 	drm_mode_probed_add(connector, mode[2]);
 
+	mode[3] = drm_mode_duplicate(connector->dev, &disp_mode_30Hz);
+	if (!mode[3]) {
+		pr_info("%s failed to add mode %ux%ux@%u\n", __func__, disp_mode_30Hz.hdisplay, disp_mode_30Hz.vdisplay, drm_mode_vrefresh(&disp_mode_30Hz));
+		return -ENOMEM;
+	}
+	drm_mode_set_name(mode[3]);
+	mode[3]->type = DRM_MODE_TYPE_DRIVER;
+	drm_mode_probed_add(connector, mode[3]);
 
 	connector->display_info.width_mm = 69;
 	connector->display_info.height_mm = 155;
@@ -1306,6 +1715,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	oplus_max_normal_brightness = MAX_NORMAL_BRIGHTNESS;
 	oplus_ofp_init(dev);
 
+	check_is_need_fake_resolution(dev);
 
 	pr_info("[LCM] %s- lcm, ac304_p_3_a0027, END\n", __func__);
 

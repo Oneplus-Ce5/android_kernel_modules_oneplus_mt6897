@@ -59,11 +59,16 @@
 #if IS_ENABLED(CONFIG_OPLUS_MT6789_CHARGER) || IS_ENABLED(CONFIG_OPLUS_MT6835_CHARGER)
 #define oplus_chg_check_ui_soc_is_ready oplus_chg_check_ui_soc_is_ready_v1
 #define set_chr_enable_otg set_chr_enable_otg_v1
+#define oplus_chg_set_camera_on oplus_chg_set_camera_on_v1
 #endif
 
 #endif /* CONFIG_OPLUS_CHARGER_MTK && CONFIG_OPLUS_CHG_V2 */
 
 #endif /* CONFIG_OPLUS_CHG & CONFIG_OPLUS_CHG_V2 */
+
+#if IS_ENABLED(CONFIG_OPLUS_SM6115R_CHARGER)
+#define oplus_chg_set_camera_on oplus_chg_set_camera_on_v1
+#endif
 
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_FAULT_INJECT_CHG)
 #define oplus_gauge_get_batt_soc oplus_gauge_get_batt_soc_v1

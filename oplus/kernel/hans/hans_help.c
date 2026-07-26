@@ -301,9 +301,12 @@ static inline struct list_head *get_proc_fg_todo_list(struct binder_proc *proc)
 	if (IS_ERR_OR_NULL(obp)) {
 		return NULL;
 	}
-
-	return (&obp->fg_todo);
+	if (obp->fg_inited)
+		return (&obp->fg_todo);
+	else
+		return NULL;
 }
+
 #else
 static inline struct list_head *get_proc_fg_todo_list(struct binder_proc *proc)
 {

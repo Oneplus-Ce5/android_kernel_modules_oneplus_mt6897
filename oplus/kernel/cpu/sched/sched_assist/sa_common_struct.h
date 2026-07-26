@@ -92,6 +92,11 @@ struct oplus_task_struct {
 	pid_t affinity_pid;
 	pid_t affinity_tgid;
 	unsigned long state;
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_QOS_SCHED)
+	int qos_level;
+	int qos_recover_prio;
+	struct mutex qs_mutex;
+#endif
 	atomic_t is_vip_mvp;
 /*#if IS_ENABLED(CONFIG_OPLUS_FEATURE_ABNORMAL_FLAG)*/
 	int abnormal_flag;
@@ -130,6 +135,11 @@ struct oplus_task_struct {
 	struct locking_info lkinfo;
 /*#endif*/
 
+/*#if IS_ENABLED(CONFIG_SCX_SCHED_ENABLE)*/
+	int tick_hit_count;
+	unsigned long start_jiffies;
+/*#endif*/
+
 /*#if IS_ENABLED(CONFIG_OPLUS_FEATURE_FDLEAK_CHECK)*/
 	u8 fdleak_flag;
 /*#endif*/
@@ -145,6 +155,10 @@ struct oplus_task_struct {
 	u64 snap_run_delay;
 	unsigned long snap_pcount;
 /*#endif*/
+
+#if IS_ENABLED(CONFIG_OPLUS_SCHED_TUNE)
+	int stune_idx;
+#endif
 
 /*#if IS_ENABLED(CONFIG_OPLUS_FEATURE_PIPELINE)*/
 	atomic_t pipeline_cpu;

@@ -25,6 +25,7 @@
 
 #include "hbp_power.h"
 extern void hbp_power_ctrl(struct hbp_device *hbp_dev, struct power_sequeue sq[]);
+extern void hbp_power_type_ctrl(struct hbp_device *hbp_dev, enum power_type type, bool en);
 
 struct hbp_core *g_hbp;
 struct task_struct *suspend_task = NULL;
@@ -222,6 +223,29 @@ bool hbp_power_on_in_suspend(int index)
 }
 EXPORT_SYMBOL(hbp_power_on_in_suspend);
 
+void hbp_dev_power_type_ctrl(void *priv, enum power_type type, bool en)
+{
+	struct hbp_device *hbp_dev = __hbp_find_device(priv);
+
+	if (hbp_dev) {
+		hbp_power_type_ctrl(hbp_dev, type, en);
+	} else {
+		hbp_err("%s: hbp_dev is null.\n", __func__);
+	}
+}
+EXPORT_SYMBOL(hbp_dev_power_type_ctrl);
+
+void hbp_dev_healthinfo_report(void *priv, char *report)
+{
+	struct hbp_device *hbp_dev = __hbp_find_device(priv);
+
+	if (hbp_dev) {
+		hbp_healthinfo_report(&hbp_dev->monitor_data, report);
+	} else {
+		hbp_err("%s: hbp_dev is null.\n", __func__);
+	}
+}
+EXPORT_SYMBOL(hbp_dev_healthinfo_report);
 
 static int hbp_sync_with_daemon(struct hbp_core *hbp, int id, hbp_panel_event event)
 {
@@ -253,6 +277,23 @@ static int hbp_sync_with_daemon(struct hbp_core *hbp, int id, hbp_panel_event ev
 	return 0;
 }
 
+hbp_panel_event hbp_panel_event_convert(hbp_panel_event event)
+{
+	//TODO:
+	//(1) if oncell panel, ignore suspend event, only use early suspend event
+	//to avoid repeat early suspend or suspend event
+	//(2) if tddi ic, need update
+	if (event == HBP_PANEL_EVENT_SUSPEND) {
+		return HBP_PANEL_EVENT_EARLY_SUSPEND;
+	}
+
+	if (event == HBP_PANEL_EVENT_RESUME) {
+		return HBP_PANEL_EVENT_EARLY_RESUME;
+	}
+
+	return event;
+}
+
 void hbp_state_notify(struct hbp_core *hbp, int id, hbp_panel_event event)
 {
 	hbp_debug("notify id %d event %d\n", id, event);
@@ -262,17 +303,7 @@ void hbp_state_notify(struct hbp_core *hbp, int id, hbp_panel_event event)
 		return;
 	}
 
-	//TODO:
-	//(1) if oncell panel, ignore suspend event, only use early suspend event
-	//to avoid repeat early suspend or suspend event
-	//(2) if tddi ic, need update
-	if (event == HBP_PANEL_EVENT_SUSPEND) {
-		event = HBP_PANEL_EVENT_EARLY_SUSPEND;
-	}
-
-	if (event == HBP_PANEL_EVENT_RESUME) {
-		event = HBP_PANEL_EVENT_EARLY_RESUME;
-	}
+	event = hbp_panel_event_convert(event);
 
 	if (hbp->states[id].id == id &&
 		hbp->states[id].state == event) {
@@ -527,8 +558,11 @@ exit:
 	hbp_info("exit %d.\n", ret);
 	return ret;
 }
-
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+static void hbp_core_remove(struct platform_device *pdev)
+#else
 static int hbp_core_remove(struct platform_device *pdev)
+#endif
 {
 	struct hbp_core *hbp = platform_get_drvdata(pdev);
 
@@ -541,7 +575,10 @@ static int hbp_core_remove(struct platform_device *pdev)
 	kfree(hbp);
 
 	hbp_info("exit.\n");
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+#else
 	return 0;
+#endif
 }
 
 static void hbp_core_irq_wake(struct hbp_core *hbp, bool wake)

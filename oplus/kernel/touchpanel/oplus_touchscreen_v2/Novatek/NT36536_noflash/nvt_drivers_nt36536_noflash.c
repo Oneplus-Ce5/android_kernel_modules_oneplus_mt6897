@@ -34,7 +34,9 @@ static int32_t nvt_ts_point_data_checksum(uint8_t *buf, uint8_t length);
 
 static void nvt_ts_read_history_log(void *chip_data);
 static int32_t nvt_ts_pen_data_checksum(uint8_t *buf, uint8_t length);
+static int32_t raw_cap_data_restriction(int32_t val, int raw_cap_restriction);
 
+extern int (*tp_cs_gpio_notifier)(bool enable, unsigned int tp_index);
 /***************************** start of id map table******************************************/
 /* hw info reg*/
 static const struct nvt_ts_hw_reg_addr_info hw_reg_addr_info = {
@@ -1931,6 +1933,23 @@ static unsigned int nvt_trigger_reason(void *chip_data, int gesture_enable, int 
 	uint32_t irq_reason = IRQ_IGNORE;
 	uint8_t *point_data = NULL;
 
+	uint8_t fw_status = 0;
+	uint8_t water_mode = 0;
+	uint8_t er_prevent = 0;
+	uint8_t bending = 0;
+	uint8_t palm_flag = 0;
+	uint8_t raw_flag = 0;
+	uint8_t diff_abnormal = 0;
+	uint8_t uplink_status = 0;
+	uint8_t down_thd = 0;
+	uint8_t up_thd = 0;
+	int16_t maxdiff = 0;
+	int16_t mindiff = 0;
+	uint8_t pos_cnt = 0;
+	uint8_t neg_cnt = 0;
+	static int point_num1 = 0;
+	static int point_num2 = 0;
+
 	if (IS_ERR_OR_NULL(chip_info) || IS_ERR_OR_NULL(chip_info->point_data)) {
 		TPD_INFO("%s:NULL chip_info", __func__);
 		return IRQ_IGNORE;
@@ -1943,6 +1962,27 @@ static unsigned int nvt_trigger_reason(void *chip_data, int gesture_enable, int 
 		TPD_INFO("CTP_SPI_READ failed.(%d)\n", ret);
 		return IRQ_IGNORE;
 	}
+
+	/* debug status */
+	fw_status = (point_data[110] >> 6) & 0x03;
+	water_mode = (point_data[110] >> 2) & 0x01;
+	er_prevent = point_data[110] & 0x01;
+	bending = (point_data[110] >> 3) & 0x01;
+	palm_flag = ((point_data[1] & 0x7) == 0x5) ? 1 : 0;
+	raw_flag = (point_data[109] >> 6) & 0x01;
+	diff_abnormal = (point_data[109] >> 7) & 0x01;
+	uplink_status = (point_data[109] >> 3) & 0x01;
+	down_thd = point_data[112];
+	up_thd = point_data[113];
+	maxdiff = point_data[115] + (point_data[114] << 8);
+	mindiff = point_data[117] + (point_data[116] << 8);
+	pos_cnt = point_data[118];
+	neg_cnt = point_data[119];
+
+	TPD_SPECIFIC_PRINT(point_num1, "fw_status: %d, water_mode: %d, er_prevent: %d, bending: %d, palm: %d, raw_flag: %d, diff_abnormal: %d, uplink_status: %d\n",
+		fw_status, water_mode, er_prevent, bending, palm_flag, raw_flag, diff_abnormal, uplink_status);
+	TPD_SPECIFIC_PRINT(point_num2, "down_thd: %d, up_thd: %d, maxdiff: %d, mindiff: %d, pos_cnt: %d, neg_cnt: %d\n",
+		down_thd, up_thd, maxdiff, mindiff, pos_cnt, neg_cnt);
 
 	/*some kind of protect mechanism, after WDT firware redownload and try to save tp*/
 	ret = nvt_wdt_fw_recovery(chip_info, point_data);
@@ -1982,6 +2022,10 @@ static unsigned int nvt_trigger_reason(void *chip_data, int gesture_enable, int 
 
 	if ((point_data[109] > 0) || (point_data[110] > 0) || (point_data[111] > 0)) {
 		irq_reason = irq_reason | IRQ_FW_HEALTH;
+	}
+
+	if (palm_flag == 1 && !chip_info->ts->is_suspended) {
+		irq_reason = irq_reason | IRQ_PALM;
 	}
 
 	if ((gesture_enable == 1) && (is_suspended == 1)) {
@@ -2097,6 +2141,175 @@ static void nova_debug_info(struct chip_data_nt36536 *chip_info, u8 *buf)
 }
 
 #endif /* end of CONFIG_OPLUS_TP_APK*/
+
+#ifdef NVT_REALTIME_DATA
+static void nvt_read_u8_data(struct chip_data_nt36536 *chip_info,
+			   uint32_t xdata_addr, int8_t *xdata, int32_t data_len)
+{
+	int32_t i = 0;
+	uint8_t *buf = NULL;
+
+	/*malloc buffer space*/
+	buf = tp_devm_kzalloc(&chip_info->s_client->dev, data_len + 2, GFP_KERNEL);
+
+	if (buf == NULL) {
+		TPD_INFO("%s malloc memory failed\n", __func__);
+		return;
+	}
+
+	nvt_set_page(chip_info, xdata_addr);
+
+	/*---read data---*/
+	buf[0] = xdata_addr & 0xFF;
+	CTP_SPI_READ(chip_info->s_client, buf, data_len + 1);
+
+	/*---remove dummy data---*/
+	for (i = 0; i < data_len; i++) {
+		xdata[i] = (int16_t)(buf[1 + i]);
+	}
+
+	/*---set xdata index to EVENT BUF ADDR---*/
+	nvt_set_page(chip_info, chip_info->trim_id_table.mmap->EVENT_BUF_ADDR);
+
+	tp_devm_kfree(&chip_info->s_client->dev, (void **)&buf, data_len + 2);
+}
+#else
+static void nvt_read_u8_data(struct chip_data_nt36536 *chip_info,
+			   uint32_t xdata_addr, int8_t *xdata, int32_t xdata_len)
+{
+	int32_t i = 0;
+	int32_t j = 0;
+	int32_t k = 0;
+	uint8_t buf[SPI_TANSFER_LENGTH + 2] = {0};
+	uint32_t head_addr = 0;
+	int32_t dummy_len = 0;
+	int32_t data_len = 0;
+	int32_t residual_len = 0;
+	uint8_t *xdata_tmp = NULL;
+	uint32_t xdata_tmp_len = 0;
+
+	/*---set xdata sector address & length---*/
+	head_addr = xdata_addr - (xdata_addr % XDATA_SECTOR_SIZE);
+	dummy_len = xdata_addr - head_addr;
+	data_len = xdata_len;
+	residual_len = (head_addr + dummy_len + data_len) % XDATA_SECTOR_SIZE;
+
+	if (xdata_len / sizeof(uint8_t) < data_len) {
+		TPD_INFO("xdata read buffer(%d) less than max data size(%d), return\n",
+			 xdata_len, data_len);
+		return;
+	}
+
+	/*malloc buffer space*/
+	xdata_tmp_len = dummy_len + data_len + residual_len;
+	xdata_tmp = tp_devm_kzalloc(&chip_info->s_client->dev, xdata_tmp_len, GFP_KERNEL);
+
+	if (xdata_tmp == NULL) {
+		TPD_INFO("%s malloc memory failed\n", __func__);
+		return;
+	}
+
+	/*read xdata : step 1*/
+	for (i = 0; i < ((dummy_len + data_len) / XDATA_SECTOR_SIZE); i++) {
+		/*---read xdata by SPI_TANSFER_LENGTH*/
+		for (j = 0; j < (XDATA_SECTOR_SIZE / SPI_TANSFER_LENGTH); j++) {
+			/*---change xdata index---*/
+			nvt_set_page(chip_info, head_addr + (XDATA_SECTOR_SIZE * i) +
+					 (SPI_TANSFER_LENGTH * j));
+
+			/*---read data---*/
+			buf[0] = SPI_TANSFER_LENGTH * j;
+			CTP_SPI_READ(chip_info->s_client, buf, SPI_TANSFER_LENGTH + 1);
+
+			/*---copy buf to xdata_tmp---*/
+			for (k = 0; k < SPI_TANSFER_LENGTH; k++) {
+				xdata_tmp[XDATA_SECTOR_SIZE * i + SPI_TANSFER_LENGTH * j + k] = buf[k + 1];
+				/*printk("0x%02X, 0x%04X\n", buf[k+1], (XDATA_SECTOR_SIZE*i + SPI_TANSFER_LENGTH*j + k));*/
+			}
+		}
+		/*printk("addr=0x%05X\n", (head_addr+XDATA_SECTOR_SIZE*i));*/
+	}
+
+	/*read xdata : step2*/
+	if (residual_len != 0) {
+		/*---read xdata by SPI_TANSFER_LENGTH*/
+		for (j = 0; j < (residual_len / SPI_TANSFER_LENGTH + 1); j++) {
+			/*---change xdata index---*/
+			nvt_set_page(chip_info, xdata_addr + data_len - residual_len +
+					 (SPI_TANSFER_LENGTH * j));
+
+			/*---read data---*/
+			buf[0] = SPI_TANSFER_LENGTH * j;
+			CTP_SPI_READ(chip_info->s_client, buf, SPI_TANSFER_LENGTH + 1);
+
+			/*---copy buf to xdata_tmp---*/
+			for (k = 0; k < SPI_TANSFER_LENGTH; k++) {
+				xdata_tmp[(dummy_len + data_len - residual_len) + SPI_TANSFER_LENGTH * j + k] =
+					buf[k + 1];
+				/*printk("0x%02X, 0x%04x\n", buf[k+1], ((dummy_len+data_len-residual_len) + SPI_TANSFER_LENGTH*j + k));*/
+			}
+		}
+		/*printk("addr=0x%05X\n", (xdata_addr+data_len-residual_len));*/
+	}
+
+	/*---remove dummy data---*/
+	for (i = 0; i < data_len; i++) {
+		xdata[i] = (int16_t)(xdata_tmp[dummy_len + i]);
+	}
+
+	/*---set xdata index to EVENT BUF ADDR---*/
+	nvt_set_page(chip_info, chip_info->trim_id_table.mmap->EVENT_BUF_ADDR);
+
+	tp_devm_kfree(&chip_info->s_client->dev, (void **)&xdata_tmp, xdata_tmp_len);
+}
+#endif
+
+static void nvt_read_realtime_diff_data(struct chip_data_nt36536 *chip_info)
+{
+	int i, j;
+	int tx_num, rx_num;
+	int ret = 0;
+	u8 *out_str;
+	u32 out_size;
+	uint32_t frame_cnt_base;
+
+	/* diff print */
+	tx_num = chip_info->hw_res->tx_num;
+	rx_num = chip_info->hw_res->rx_num;
+	memset(chip_info->realtime_diff_data, 0, chip_info->realtime_diff_size);
+	nvt_read_u8_data(chip_info, NVT_REALTIME_DIFF_DATA_ADDR, chip_info->realtime_diff_data, chip_info->realtime_diff_size);
+
+	out_size = tx_num * 6 + 7;
+	out_str = kzalloc(out_size, GFP_KERNEL);
+	if (out_str == NULL) {
+		TPD_INFO("nova:%s:kmalloc error\n", __func__);
+		return;
+	}
+
+	frame_cnt_base = chip_info->realtime_diff_size - NVT_REALTIME_FRAME_COUNT_SIZE;
+	chip_info->frame_cnt = (uint32_t)chip_info->realtime_diff_data[frame_cnt_base + 0] +\
+			((uint32_t)chip_info->realtime_diff_data[frame_cnt_base + 1] << 8) +\
+			((uint32_t)chip_info->realtime_diff_data[frame_cnt_base + 2] << 16) +\
+			((uint32_t)chip_info->realtime_diff_data[frame_cnt_base + 3] << 24);
+
+	TPD_INFO("tp differ print start. frame_cnt: %u last_frame_cnt: %u\n", chip_info->frame_cnt, chip_info->last_frame_cnt);
+	for (j = 0; j < tx_num; j++) {
+		ret += snprintf(out_str + ret, out_size - ret, ", TX%02d", j);
+	}
+	TPD_INFO("RXTX%s\n", out_str);
+
+	for (i = 0; i < rx_num; i++) {
+		ret = 0;
+		for (j = 0; j < tx_num; j++) {
+			ret += snprintf(out_str + ret, out_size - ret, ",%5d",
+					((int16_t)chip_info->realtime_diff_data[i * chip_info->hw_res->tx_num + j]) << 3);
+		}
+		TPD_INFO("RX%02d%s\n", i, out_str);
+	}
+	kfree(out_str);
+
+	chip_info->last_frame_cnt = chip_info->frame_cnt;
+}
 
 static int32_t nvt_ts_pen_data_checksum(uint8_t *buf, uint8_t length)
 {
@@ -2234,17 +2447,31 @@ static int nvt_get_touch_points_high_reso(void *chip_data, struct point_info *po
 		} else if ((point_data[position] & 0x07) == STATUS_FINGER_HOLD) {
 			is_finger_hold = true;
 		}
+
+		/* edge reject info */
+		if (chip_info->ts && chip_info->ts->kernel_grip_support) {
+			position = 257 + 4 * i;
+			points[pointid].tx_press = point_data[position];
+			points[pointid].rx_press = point_data[position + 1];
+			points[pointid].tx_er = point_data[position + 2];
+			points[pointid].rx_er = point_data[position + 3];
+		}
 	}
 	/*no valid point and finger hold state, we should report cancel */
 	if ((0 == obj_attention) && is_finger_hold && chip_info->ts) {
 		chip_info->ts->pen_mode_tp_state = CANCLE_TP;
 	}
 
+	/* Realtime Diff Data Record */
+	if (chip_info->tp_data_record_support && chip_info->differ_print_every_frame) {
+		nvt_read_realtime_diff_data(chip_info);
+	}
 #ifdef CONFIG_OPLUS_TP_APK
 	if (chip_info->debug_mode_sta) {
 		nova_debug_info(chip_info, &point_data[109]);
 	}
 #endif /* end of CONFIG_OPLUS_TP_APK*/
+
 	return obj_attention;
 }
 
@@ -2389,7 +2616,7 @@ static void nvt_health_report(void *chip_data, struct monitor_data *mon_data)
 
 	if (buf[0] & 0x10) {
 		if (!chip_info->base_negative_finger) {
-			TPD_DETAIL("Health register(0x01):base_negative_finger");
+			TPD_INFO("Health register(0x01):base_negative_finger");
 			tp_healthinfo_report(mon_data, HEALTH_REPORT, "base_negative_finger");
 			chip_info->base_negative_finger = true;
 		}
@@ -2399,7 +2626,7 @@ static void nvt_health_report(void *chip_data, struct monitor_data *mon_data)
 
 	if (buf[0] & 0x40) {
 		if (!chip_info->base_rxabs_baseline) {
-			TPD_DETAIL("Health register(0x01):base_rxabs_baseline");
+			TPD_INFO("Health register(0x01):base_rxabs_baseline");
 			tp_healthinfo_report(mon_data, HEALTH_REPORT, "base_rxabs_baseline");
 			chip_info->base_rxabs_baseline = true;
 		}
@@ -2409,7 +2636,7 @@ static void nvt_health_report(void *chip_data, struct monitor_data *mon_data)
 
 	if (buf[0] & 0x80) {
 		if (!chip_info->baseline_err) {
-			TPD_DETAIL("Health register(0x01):nt_baseline_err");
+			TPD_INFO("Health register(0x01):nt_baseline_err");
 			tp_healthinfo_report(mon_data, HEALTH_REPORT, "nt_baseline_err");
 			chip_info->baseline_err = true;
 		}
@@ -2419,7 +2646,7 @@ static void nvt_health_report(void *chip_data, struct monitor_data *mon_data)
 
 	if (buf[1] & 0x01) {
 		if (!chip_info->er_prevent) {
-			TPD_DETAIL("Health register(0x01):grip er prevent");
+			TPD_INFO("Health register(0x01):grip er prevent");
 			tp_healthinfo_report(mon_data, HEALTH_REPORT, HEALTH_REPORT_GRIP);
 			chip_info->er_prevent = true;
 		}
@@ -2429,7 +2656,7 @@ static void nvt_health_report(void *chip_data, struct monitor_data *mon_data)
 
 	if (buf[1] & 0x02) {
 		if (!chip_info->poor_gnd) {
-			TPD_DETAIL("Health register(0x01):poor gnd report");
+			TPD_INFO("Health register(0x01):poor gnd report");
 			tp_healthinfo_report(mon_data, HEALTH_REPORT, "nt_tp_poor_gnd");
 			chip_info->poor_gnd = true;
 		}
@@ -2439,7 +2666,7 @@ static void nvt_health_report(void *chip_data, struct monitor_data *mon_data)
 
 	if (buf[1] & 0x04) {
 		if (!chip_info->water_mode) {
-			TPD_DETAIL("Health register(0x01):water_mode");
+			TPD_INFO("Health register(0x01):water_mode");
 			tp_healthinfo_report(mon_data, HEALTH_REPORT, HEALTH_REPORT_SHIELD_WATER);
 			chip_info->water_mode = true;
 		}
@@ -2449,7 +2676,7 @@ static void nvt_health_report(void *chip_data, struct monitor_data *mon_data)
 
 	if (buf[1] & 0x08) {
 		if (!chip_info->bending_mode) {
-			TPD_DETAIL("Health register(0x01):bending_mode");
+			TPD_INFO("Health register(0x01):bending_mode");
 			tp_healthinfo_report(mon_data, HEALTH_REPORT, "nt_tp_bending_mode");
 			chip_info->bending_mode = true;
 		}
@@ -2459,7 +2686,7 @@ static void nvt_health_report(void *chip_data, struct monitor_data *mon_data)
 
 	if (buf[1] & 0x10) {
 		if (!chip_info->shield_palm) {
-			TPD_DETAIL("Health register(0x01):shield_palm");
+			TPD_INFO("Health register(0x01):shield_palm");
 			tp_healthinfo_report(mon_data, HEALTH_REPORT, HEALTH_REPORT_SHIELD_PALM);
 			chip_info->shield_palm = true;
 		}
@@ -2469,7 +2696,7 @@ static void nvt_health_report(void *chip_data, struct monitor_data *mon_data)
 
 	if (buf[1] & 0x20) {
 		if (!chip_info->health_esd) {
-			TPD_DETAIL("Health register(0x01):health_esd");
+			TPD_INFO("Health register(0x01):health_esd");
 			tp_healthinfo_report(mon_data, HEALTH_REPORT, "nt_tp_health_esd");
 			chip_info->health_esd = true;
 		}
@@ -2479,7 +2706,7 @@ static void nvt_health_report(void *chip_data, struct monitor_data *mon_data)
 
 	if (buf[2] & 0x08) {
 		if (!chip_info->frequent_frequency_hopping) {
-			TPD_DETAIL("Health register(0x01):frequent_frequency_hopping");
+			TPD_INFO("Health register(0x01):frequent_frequency_hopping");
 			tp_healthinfo_report(mon_data, HEALTH_REPORT, "nt_tp_frequent_frequency_hopping");
 			chip_info->frequent_frequency_hopping = true;
 		}
@@ -2489,7 +2716,7 @@ static void nvt_health_report(void *chip_data, struct monitor_data *mon_data)
 
 	if (buf[2] & 0x10) {
 		if (!chip_info->frequency_hopping) {
-			TPD_DETAIL("Health register(0x01):frequency_hopping");
+			TPD_INFO("Health register(0x01):frequency_hopping");
 			tp_healthinfo_report(mon_data, HEALTH_REPORT, HEALTH_REPORT_HOPPING);
 			chip_info->frequency_hopping = true;
 		}
@@ -2612,7 +2839,6 @@ static int8_t nvt_cmd_store(struct chip_data_nt36536 *chip_info, uint8_t u8Cmd)
 	if (unlikely(i == retry)) {
 		TPD_INFO("send Cmd 0x%02X failed, buf[1]=0x%02X\n", u8Cmd, buf[1]);
 		return -1;
-
 	} else {
 		TPD_INFO("send Cmd 0x%02X success, tried %d times\n", u8Cmd, i);
 	}
@@ -2620,7 +2846,48 @@ static int8_t nvt_cmd_store(struct chip_data_nt36536 *chip_info, uint8_t u8Cmd)
 	return 0;
 }
 
+static int8_t nvt_multi_cmd_store(struct chip_data_nt36536 *chip_info, uint8_t *cmdBuf, uint8_t cmdLen)
+{
+	int8_t ret = 0;
+	uint8_t retry = 0;
+	uint8_t buf[16] = {0}; /* max support 16bytes command */
 
+	if (((cmdLen+1) > sizeof(buf)) || (cmdLen == 0)) {
+		TPD_INFO("cmdLen %d error, buffer size %ld\n", cmdLen, sizeof(buf));
+		return -1;
+	}
+
+	memcpy(buf+1, cmdBuf, cmdLen);
+
+	for (retry = 0; retry < 20; retry++) {
+		if ((retry == 0) || (buf[1] != cmdBuf[0])) {
+			/*---set cmd status---*/
+			buf[0] = EVENT_MAP_HOST_CMD;
+			CTP_SPI_WRITE(chip_info->s_client, buf, cmdLen + 1);
+		}
+
+		msleep(20);
+
+		/*---read cmd status---*/
+		buf[0] = EVENT_MAP_HOST_CMD;
+		buf[1] = 0xFF;
+		CTP_SPI_READ(chip_info->s_client, buf, 2);
+
+		if (buf[1] == 0x00) {
+			break;
+		}
+	}
+
+	if (retry == 20) {
+		TPD_INFO("send Cmd 0x%02X failed, buf[1]=0x%02X\n", cmdBuf[0], buf[1]);
+		ret = -1;
+	} else {
+		TPD_INFO("send Cmd 0x%02X 0x%02X 0x%02X success, tried %d times\n", cmdBuf[0], cmdBuf[1], cmdBuf[2], retry);
+		ret = 0;
+	}
+
+	return ret;
+}
 
 static void nvt_ts_wakeup_gesture_coordinate(uint8_t *data, uint8_t max_num)
 {
@@ -3261,6 +3528,9 @@ static int nvt_enable_pen_mode(struct chip_data_nt36536 *chip_info, bool enable)
 		case TYPE_PENCIL_MAXEYE_3RD:
 			ret = nvt_extend_cmd_store(chip_info, EVENTBUFFER_EXT_CMD, EVENTBUFFER_EXT_PEN_MODE_5TH_ON);
 			break;
+		case TYPE_PENCIL_MAXEYE_4TH:
+			ret = nvt_extend_cmd_store(chip_info, EVENTBUFFER_EXT_CMD, EVENTBUFFER_EXT_PEN_MODE_6TH_ON);
+			break;
 		default:
 			ret = nvt_extend_cmd_store(chip_info, EVENTBUFFER_EXT_CMD, EVENTBUFFER_EXT_PEN_MODE_ON);
 			TPD_INFO("error pencil type not defined !!!\n");
@@ -3269,6 +3539,32 @@ static int nvt_enable_pen_mode(struct chip_data_nt36536 *chip_info, bool enable)
 	} else {
 		ret = nvt_extend_cmd_store(chip_info, EVENTBUFFER_EXT_CMD, EVENTBUFFER_EXT_PEN_MODE_OFF);
 	}
+
+	return ret;
+}
+
+static int nvt_set_pen_jitter_para(void *chip_data, int level)
+{
+	int8_t ret = -1;
+	struct chip_data_nt36536 *chip_info = (struct chip_data_nt36536 *)chip_data;
+
+	TPD_DEBUG("%s:level = %d, chip_info->is_sleep_writed = %d\n", __func__,
+			level, chip_info->is_sleep_writed);
+
+	ret = nvt_extend_cmd2_store(chip_info, EVENTBUFFER_EXT_CMD, EVENTBUFFER_EXT_PEN_JITTER_LEVEL, level);
+
+	return ret;
+}
+
+static int nvt_notify_keyboard_open(void *chip_data)
+{
+	int8_t ret = -1;
+	struct chip_data_nt36536 *chip_info = (struct chip_data_nt36536 *)chip_data;
+
+	TPD_INFO("%s:hall_status = %d, suspend_state = %d, is_hall_near_resume = %d\n", __func__,
+			chip_info->ts->hall_status, chip_info->ts->suspend_state, chip_info->ts->is_hall_near_resume);
+
+	ret = nvt_extend_cmd_store(chip_info, EVENTBUFFER_EXT_CMD, EVENTBUFFER_EXT_NOTIFY_KEYBOARD_OPEN);
 
 	return ret;
 }
@@ -4609,6 +4905,7 @@ static int nvt_lpwg_rawdata_test(struct seq_file *s, void *chip_data,
 				 struct auto_testdata *nvt_testdata, struct test_item_info *p_test_item_info)
 {
 	struct chip_data_nt36536 *chip_info = (struct chip_data_nt36536 *)chip_data;
+	int32_t rawdata;
 	int32_t *raw_data = NULL;
 	int32_t iArrayIndex = 0;
 	int8_t rawdata_result = -NVT_MP_UNKNOWN;
@@ -4666,22 +4963,20 @@ static int nvt_lpwg_rawdata_test(struct seq_file *s, void *chip_data,
 				for (i = 0; i < tx_num; i++) {
 					iArrayIndex = j * tx_num + i;
 					TPD_DEBUG_NTAG("%d, ", raw_data[iArrayIndex]);
-
-					if ((raw_data[iArrayIndex] >
-							chip_info->p_nvt_test_para->config_lmt_lpwg_rawdata_p) \
-							|| (raw_data[iArrayIndex] <
-								chip_info->p_nvt_test_para->config_lmt_lpwg_rawdata_n)) {
+					rawdata = raw_cap_data_restriction(raw_data[iArrayIndex], nvt_testdata->raw_cap_restriction);
+					if ((rawdata > chip_info->p_nvt_test_para->config_lmt_lpwg_rawdata_p) \
+						|| (rawdata < chip_info->p_nvt_test_para->config_lmt_lpwg_rawdata_n)) {
 						rawdata_result = -NVT_MP_FAIL;
 						raw_record[iArrayIndex] = 1;
-						TPD_INFO("LPWG_Rawdata Test failed at rawdata[%d][%d] = %d[%d %d]\n",
-							 i, j, raw_data[iArrayIndex],
+						TPD_INFO("LPWG_Rawdata Test failed at rawdata[%d][%d] = %d restriction[%d] [%d %d]\n",
+							 i, j, raw_data[iArrayIndex], rawdata,
 							 chip_info->p_nvt_test_para->config_lmt_lpwg_rawdata_n,
 							 chip_info->p_nvt_test_para->config_lmt_lpwg_rawdata_p);
 
 						if (!err_cnt) {
 							TPD_INFO(
-								"LPWG Rawdata[%d][%d] = %d[%d %d]\n",
-								i, j, raw_data[iArrayIndex],
+								"LPWG Rawdata[%d][%d] = %d restriction[%d] [%d %d]\n",
+								i, j, raw_data[iArrayIndex], rawdata,
 								chip_info->p_nvt_test_para->config_lmt_lpwg_rawdata_n,
 								chip_info->p_nvt_test_para->config_lmt_lpwg_rawdata_p);
 						}
@@ -4698,20 +4993,18 @@ static int nvt_lpwg_rawdata_test(struct seq_file *s, void *chip_data,
 				for (i = 0; i < tx_num; i++) {
 					iArrayIndex = j * tx_num + i;
 					TPD_DEBUG_NTAG("%d, ", raw_data[iArrayIndex]);
-
-					if ((raw_data[iArrayIndex] >
-							chip_info->p_nvt_autotest_offset->lpwg_rawdata_p[iArrayIndex]) \
-							|| (raw_data[iArrayIndex] <
-								chip_info->p_nvt_autotest_offset->lpwg_rawdata_n[iArrayIndex])) {
+					rawdata = raw_cap_data_restriction(raw_data[iArrayIndex], nvt_testdata->raw_cap_restriction);
+					if ((rawdata > chip_info->p_nvt_autotest_offset->lpwg_rawdata_p[iArrayIndex]) \
+						|| (rawdata < chip_info->p_nvt_autotest_offset->lpwg_rawdata_n[iArrayIndex])) {
 						rawdata_result = -NVT_MP_FAIL;
 						raw_record[iArrayIndex] = 1;
-						TPD_INFO("LPWG_Rawdata Test failed at rawdata[%d][%d] = %d\n", i, j,
-							 raw_data[iArrayIndex]);
+						TPD_INFO("LPWG_Rawdata Test failed at rawdata[%d][%d] = %d restriction[%d]\n", i, j,
+							 raw_data[iArrayIndex], rawdata);
 
 						if (!err_cnt) {
 							TPD_INFO(
-								"LPWG Rawdata[%d][%d] = %d[%d %d]\n",
-								i, j, raw_data[iArrayIndex],
+								"LPWG Rawdata[%d][%d] = %d restriction[%d] [%d %d]\n",
+								i, j, raw_data[iArrayIndex], rawdata,
 								chip_info->p_nvt_autotest_offset->lpwg_rawdata_n[iArrayIndex],
 								chip_info->p_nvt_autotest_offset->lpwg_rawdata_p[iArrayIndex]);
 						}
@@ -5598,6 +5891,81 @@ static void nvt_set_gesture_state(void *chip_data, int state)
 	chip_info->gesture_state = state;
 }
 
+static void game_para_handle(struct chip_data_nt36536 *chip_info, int i)
+{
+	u16 left = 0;
+	u16 top = 0;
+	u16 right = 0;
+	u16 bottom = 0;
+	uint8_t cmd[MAX_CMD_LEN] = { 0 };
+
+	if (chip_info == NULL) {
+		return;
+	}
+
+	left = chip_info->ts->tp_ic_aiunit_game_info[i].left;
+	top = chip_info->ts->tp_ic_aiunit_game_info[i].top;
+	right = chip_info->ts->tp_ic_aiunit_game_info[i].right;
+	bottom = chip_info->ts->tp_ic_aiunit_game_info[i].bottom;
+
+	cmd[0] = GAME_AIUNIT_CMD; /* 0xBD */
+	cmd[1] = (uint8_t)(left) & 0xFF;
+	cmd[2] = (uint8_t)(left >> 8) & 0xFF;
+	cmd[3] = (uint8_t)(top) & 0xFF;
+	cmd[4] = (uint8_t)(top >> 8) & 0xFF;
+	cmd[5] = (uint8_t)(right) & 0xFF;
+	cmd[6] = (uint8_t)(right >> 8) & 0xFF;
+	cmd[7] = (uint8_t)(bottom) & 0xFF;
+	cmd[8] = (uint8_t)(bottom >> 8) & 0xFF;
+	TPD_INFO("%s: set game_para [%5d,%5d,%5d,%5d][left:%02X,%02X top:%02X,%02X right:%02X,%02X bottom:%02X,%02X]", __func__, \
+				left, top, right, bottom, \
+				cmd[1], cmd[2], cmd[3], cmd[4], cmd[5], cmd[6], cmd[7], cmd[8]);
+
+	nvt_multi_cmd_store(chip_info, cmd, MAX_CMD_LEN);
+}
+
+static void nvt_aiunit_game_info(void *chip_data)
+{
+	int i = 0;
+	struct chip_data_nt36536 *chip_info = NULL;
+
+	if (chip_data == NULL) {
+		return;
+	}
+
+	chip_info = (struct chip_data_nt36536 *)chip_data;
+
+	if (chip_info->ts->is_suspended) {
+		return;
+	}
+
+	if (!chip_info->ts->aiunit_game_enable) {
+		TPD_INFO("aiunit_game_enable is not support\n");
+		return;
+	}
+
+	for (i = 0 ; i < MAX_AIUNIT_SET_NUM; i++) {
+		if (chip_info->ts->tp_ic_aiunit_game_info[i].gametype == TENCENT_TMGP) {
+			if (chip_info->ts->tp_ic_aiunit_game_info[i].aiunit_game_type == TENCENT_TMGP_MAP) {
+				game_para_handle(chip_info, i);
+			}
+		}
+	}
+}
+
+static void nvt_inject_wdt_reset(void *chip_data, int value)
+{
+	int8_t ret = -1;
+	struct chip_data_nt36536 *chip_info = (struct chip_data_nt36536 *)chip_data;
+
+	TPD_INFO("%s: %s inject watchdog reset.\n", __func__, value ? "Enter" : "Exit");
+
+	if (value) {
+		ret = nvt_cmd_store(chip_info, EVENTBUFFER_INJECT_WDT_RESET);
+	}
+	return;
+}
+
 static struct oplus_touchpanel_operations nvt_ops = {
 	.ftm_process              = nvt_ftm_process,
 	.reset                    = nvt_reset,
@@ -5618,6 +5986,10 @@ static struct oplus_touchpanel_operations nvt_ops = {
 	.sensitive_lv_set         = nvt_sensitive_lv_set,
 	.set_gesture_state        = nvt_set_gesture_state,
 	.notify_pencil_type       = nvt_notify_pencil_type,
+	.pen_sensitive_lv_set     = nvt_set_pen_jitter_para,
+	.notify_keyboard_open     = nvt_notify_keyboard_open,
+	.aiunit_game_info         = nvt_aiunit_game_info,
+	.inject_wdt_reset         = nvt_inject_wdt_reset,
 	.ftm_process_extra        = NULL,
 };
 
@@ -6178,6 +6550,38 @@ static void nvt_main_register_read(struct seq_file *s, void *chip_data)
 		   (buf[2] >> DEBUG_WATER_POLLING_FLAG) & 0x01);
 }
 
+static void nvt_tp_data_record_write(void *chip_data, int count)
+{
+	int ret = -1;
+	uint8_t cmd[3];
+	struct chip_data_nt36536 *chip_info = (struct chip_data_nt36536 *)chip_data;
+
+	TPD_INFO("%s nvt_tp_data_record_write: %d \n", __func__, count);
+
+	if (!chip_info->tp_data_record_support) {
+		TPD_INFO("data record not support! \n");
+		return;
+	}
+
+	if (count < 0) {
+		TPD_INFO("%s:count is error %d", __func__, count);
+		return;
+	}
+
+	cmd[0] = EVENTBUFFER_EXT_CMD;
+	cmd[1] = EVENTBUFFER_EXT_REALTIME_DIFF_RECORD;
+	cmd[2] = !!count ? 0x01 : 0x00;
+	if (count) {
+		chip_info->differ_print_every_frame = 1;
+	} else {
+		chip_info->differ_print_every_frame = 0;
+	}
+
+	ret = nvt_multi_cmd_store(chip_info, cmd, 3);
+
+	return;
+}
+
 static struct debug_info_proc_operations debug_info_proc_ops = {
 	/*.limit_read        = nvt_limit_read_std,*/
 	.baseline_read       = nvt_baseline_read,
@@ -6185,6 +6589,7 @@ static struct debug_info_proc_operations debug_info_proc_ops = {
 	.pen_delta_read      = nvt_pen_delta_read,
 	.pen_baseline_read   = nvt_pen_baseline_read,
 	.main_register_read  = nvt_main_register_read,
+	.tp_data_record_write = nvt_tp_data_record_write,
 };
 
 static void nvt_enable_short_test(struct chip_data_nt36536 *chip_info)
@@ -6358,6 +6763,7 @@ static int32_t nvt_read_fw_open(struct chip_data_nt36536 *chip_info,
 static int nvt_fw_rawdata_test(struct seq_file *s, void *chip_data,
 				   struct auto_testdata *nvt_testdata, struct test_item_info *p_test_item_info)
 {
+	int32_t rawdata;
 	int32_t *raw_data = NULL;
 	int32_t *pen_tip_x_data = NULL;
 	int32_t *pen_tip_y_data = NULL;
@@ -6425,21 +6831,19 @@ static int nvt_fw_rawdata_test(struct seq_file *s, void *chip_data,
 		for (j = 0; j < rx_num; j++) {
 			for (i = 0; i < tx_num; i++) {
 				iArrayIndex = j * tx_num + i;
-
-				if ((raw_data[iArrayIndex] >
-						chip_info->p_nvt_autotest_offset->fw_rawdata_p[iArrayIndex]) \
-						|| (raw_data[iArrayIndex] <
-							chip_info->p_nvt_autotest_offset->fw_rawdata_n[iArrayIndex])) {
+				rawdata = raw_cap_data_restriction(raw_data[iArrayIndex], nvt_testdata->raw_cap_restriction);
+				if ((rawdata > chip_info->p_nvt_autotest_offset->fw_rawdata_p[iArrayIndex]) \
+					|| (rawdata < chip_info->p_nvt_autotest_offset->fw_rawdata_n[iArrayIndex])) {
 					rawdata_result = -NVT_MP_FAIL;
 					raw_record[iArrayIndex] = 1;
-					TPD_INFO("rawdata Test failed at rawdata[%d][%d] = %d [%d,%d]\n",
-						i, j, raw_data[iArrayIndex],
+					TPD_INFO("rawdata Test failed at rawdata[%d][%d] = %d restriction[%d] [%d,%d]\n",
+						i, j, raw_data[iArrayIndex], rawdata,
 						chip_info->p_nvt_autotest_offset->fw_rawdata_n[iArrayIndex],
 						chip_info->p_nvt_autotest_offset->fw_rawdata_p[iArrayIndex]);
 
 					if (!err_cnt) {
-						seq_printf(s, "rawdata Test failed at rawdata[%d][%d] = %d [%d,%d]\n",
-								i, j, raw_data[iArrayIndex],
+						seq_printf(s, "rawdata Test failed at rawdata[%d][%d] = %d restriction[%d] [%d,%d]\n",
+								i, j, raw_data[iArrayIndex], rawdata,
 								chip_info->p_nvt_autotest_offset->fw_rawdata_n[iArrayIndex],
 								chip_info->p_nvt_autotest_offset->fw_rawdata_p[iArrayIndex]);
 					}
@@ -6866,6 +7270,19 @@ static int nvt_fw_pen_noise_test(struct seq_file *s, void *chip_data,
 	int32_t *pen_ring_x_noise_n_data = NULL;
 	int32_t *pen_ring_y_noise_p_data = NULL;
 	int32_t *pen_ring_y_noise_n_data = NULL;
+	/* add for pen noise p2p */
+	uint8_t *pen_tip_x_noise_p2p_record = NULL;
+	uint8_t *pen_tip_y_noise_p2p_record = NULL;
+	uint8_t *pen_ring_x_noise_p2p_record = NULL;
+	uint8_t *pen_ring_y_noise_p2p_record = NULL;
+	int8_t pen_tip_x_noise_p2p_result = -NVT_MP_UNKNOWN;
+	int8_t pen_tip_y_noise_p2p_result = -NVT_MP_UNKNOWN;
+	int8_t pen_ring_x_noise_p2p_result = -NVT_MP_UNKNOWN;
+	int8_t pen_ring_y_noise_p2p_result = -NVT_MP_UNKNOWN;
+	int32_t *pen_tip_x_noise_p2p_data = NULL;
+	int32_t *pen_tip_y_noise_p2p_data = NULL;
+	int32_t *pen_ring_x_noise_p2p_data = NULL;
+	int32_t *pen_ring_y_noise_p2p_data = NULL;
 	int i = 0;
 	int j = 0;
 	int buf_len = 0;
@@ -6988,6 +7405,55 @@ static int nvt_fw_pen_noise_test(struct seq_file *s, void *chip_data,
 
 		if (!pen_ring_y_noise_n_record) {
 			TPD_INFO("pen_ring_y_noise_n_record malloc memory failed!\n");
+			goto MEM_ALLOC_ERR;
+		}
+
+		/* add for pen noise p2p */
+		pen_tip_x_noise_p2p_data = tp_devm_kzalloc(&chip_info->s_client->dev, buf_len, GFP_KERNEL);
+		if (!pen_tip_x_noise_p2p_data) {
+			TPD_INFO("pen_tip_x_noise_p2p_data malloc memory failed!\n");
+			goto MEM_ALLOC_ERR;
+		}
+
+		pen_tip_y_noise_p2p_data = tp_devm_kzalloc(&chip_info->s_client->dev, buf_len, GFP_KERNEL);
+		if (!pen_tip_y_noise_p2p_data) {
+			TPD_INFO("pen_tip_y_noise_p2p_data malloc memory failed!\n");
+			goto MEM_ALLOC_ERR;
+		}
+
+		pen_ring_x_noise_p2p_data = tp_devm_kzalloc(&chip_info->s_client->dev, buf_len, GFP_KERNEL);
+		if (!pen_ring_x_noise_p2p_data) {
+			TPD_INFO("pen_ring_x_noise_p2p_data malloc memory failed!\n");
+			goto MEM_ALLOC_ERR;
+		}
+
+		pen_ring_y_noise_p2p_data = tp_devm_kzalloc(&chip_info->s_client->dev, buf_len, GFP_KERNEL);
+		if (!pen_ring_y_noise_p2p_data) {
+			TPD_INFO("pen_ring_y_noise_p2p_data malloc memory failed!\n");
+			goto MEM_ALLOC_ERR;
+		}
+
+		pen_tip_x_noise_p2p_record = tp_devm_kzalloc(&chip_info->s_client->dev, record_len, GFP_KERNEL);
+		if (!pen_tip_x_noise_p2p_record) {
+			TPD_INFO("pen_tip_x_noise_p2p_record malloc memory failed!\n");
+			goto MEM_ALLOC_ERR;
+		}
+
+		pen_tip_y_noise_p2p_record = tp_devm_kzalloc(&chip_info->s_client->dev, record_len, GFP_KERNEL);
+		if (!pen_tip_y_noise_p2p_record) {
+			TPD_INFO("pen_tip_y_noise_p2p_record malloc memory failed!\n");
+			goto MEM_ALLOC_ERR;
+		}
+
+		pen_ring_x_noise_p2p_record = tp_devm_kzalloc(&chip_info->s_client->dev, record_len, GFP_KERNEL);
+		if (!pen_ring_x_noise_p2p_record) {
+			TPD_INFO("pen_ring_x_noise_p2p_record malloc memory failed!\n");
+			goto MEM_ALLOC_ERR;
+		}
+
+		pen_ring_y_noise_p2p_record = tp_devm_kzalloc(&chip_info->s_client->dev, record_len, GFP_KERNEL);
+		if (!pen_ring_y_noise_p2p_record) {
+			TPD_INFO("pen_ring_y_noise_p2p_record malloc memory failed!\n");
 			goto MEM_ALLOC_ERR;
 		}
 
@@ -7307,6 +7773,138 @@ static int nvt_fw_pen_noise_test(struct seq_file *s, void *chip_data,
 		TPD_INFO("pen_ring_y_noise_data_p || pen_ring_y_noise_data_n is NULL\n");
 	}
 
+	/* add for pen noise p2p check */
+	if (chip_info->p_nvt_autotest_offset->pen_tip_x_noise_data_p2p ||
+			chip_info->p_nvt_autotest_offset->pen_tip_y_noise_data_p2p ||
+			chip_info->p_nvt_autotest_offset->pen_ring_x_noise_data_p2p ||
+			chip_info->p_nvt_autotest_offset->pen_ring_y_noise_data_p2p) {
+		pen_tip_x_noise_p2p_result = NVT_MP_PASS;
+		pen_tip_y_noise_p2p_result = NVT_MP_PASS;
+		pen_ring_x_noise_p2p_result = NVT_MP_PASS;
+		pen_ring_y_noise_p2p_result = NVT_MP_PASS;
+
+		/* calculate */
+		for (j = 0; j < pen_rx_num; j++) {
+			for (i = 0; i < tx_num; i++) {
+				iArrayIndex = j * tx_num + i;
+				pen_tip_x_noise_p2p_data[iArrayIndex] = \
+					pen_tip_x_noise_p_data[iArrayIndex] - pen_tip_x_noise_n_data[iArrayIndex];
+				pen_tip_y_noise_p2p_data[iArrayIndex] = \
+					pen_tip_y_noise_p_data[iArrayIndex] - pen_tip_y_noise_n_data[iArrayIndex];
+				pen_ring_x_noise_p2p_data[iArrayIndex] = \
+					pen_ring_x_noise_p_data[iArrayIndex] - pen_ring_x_noise_n_data[iArrayIndex];
+				pen_ring_y_noise_p2p_data[iArrayIndex] = \
+					pen_ring_y_noise_p_data[iArrayIndex] - pen_ring_y_noise_n_data[iArrayIndex];
+			}
+		}
+
+		/* write test data to log */
+		memset(data_buf, 0, sizeof(data_buf));
+		snprintf(data_buf, 64, "%s\n", "[NVT PEN TIP X NOISE DATA P2P]");
+		tp_test_write(nvt_testdata->fp, nvt_testdata->length, data_buf,
+				strlen(data_buf), nvt_testdata->pos);
+		nvt_output_data(pen_tip_x_noise_p2p_data, chip_info, nvt_testdata,
+				tx_num, tx_num * pen_rx_num);
+
+		memset(data_buf, 0, sizeof(data_buf));
+		snprintf(data_buf, 64, "%s\n", "[NVT PEN TIP Y NOISE DATA P2P]");
+		tp_test_write(nvt_testdata->fp, nvt_testdata->length, data_buf,
+				strlen(data_buf), nvt_testdata->pos);
+		nvt_output_data(pen_tip_y_noise_p2p_data, chip_info, nvt_testdata,
+				pen_tx_num, pen_tx_num * rx_num);
+
+		memset(data_buf, 0, sizeof(data_buf));
+		snprintf(data_buf, 64, "%s\n", "[NVT PEN RING X NOISE DATA P2P]");
+		tp_test_write(nvt_testdata->fp, nvt_testdata->length, data_buf,
+				strlen(data_buf), nvt_testdata->pos);
+		nvt_output_data(pen_ring_x_noise_p2p_data, chip_info, nvt_testdata,
+				tx_num, tx_num * pen_rx_num);
+
+		memset(data_buf, 0, sizeof(data_buf));
+		snprintf(data_buf, 64, "%s\n", "[NVT PEN RING Y NOISE DATA P2P]");
+		tp_test_write(nvt_testdata->fp, nvt_testdata->length, data_buf,
+				strlen(data_buf), nvt_testdata->pos);
+		nvt_output_data(pen_ring_y_noise_p2p_data, chip_info, nvt_testdata,
+				pen_tx_num, pen_tx_num * rx_num);
+
+		/* check results */
+		for (j = 0; j < pen_rx_num; j++) {
+			for (i = 0; i < tx_num; i++) {
+				iArrayIndex = j * tx_num + i;
+
+				/* pen tip x noise */
+				if(pen_tip_x_noise_p2p_data[iArrayIndex] <
+						chip_info->p_nvt_autotest_offset->pen_tip_x_noise_data_p2p) {
+					pen_tip_x_noise_p2p_result = -NVT_MP_FAIL;
+					pen_tip_x_noise_p2p_record[iArrayIndex] = 1;
+					TPD_INFO("pen tip x noise p2p data failed at data[%d][%d] = %d [%d]\n",
+							i, j, pen_tip_x_noise_p2p_data[iArrayIndex],
+							chip_info->p_nvt_autotest_offset->pen_tip_x_noise_data_p2p);
+					if (!(*err_cnt)) {
+						seq_printf(s, "pen tip x noise p2p data failed at data[%d][%d] = %d [%d]\n",
+								i, j, pen_tip_x_noise_p2p_data[iArrayIndex],
+								chip_info->p_nvt_autotest_offset->pen_tip_x_noise_data_p2p);
+					}
+					(*err_cnt)++;
+				}
+
+				/* pen tip y noise */
+				if(pen_tip_y_noise_p2p_data[iArrayIndex] <
+						chip_info->p_nvt_autotest_offset->pen_tip_y_noise_data_p2p) {
+					pen_tip_y_noise_p2p_result = -NVT_MP_FAIL;
+					pen_tip_y_noise_p2p_record[iArrayIndex] = 1;
+					TPD_INFO("pen tip y noise p2p data failed at data[%d][%d] = %d [%d]\n",
+							i, j, pen_tip_y_noise_p2p_data[iArrayIndex],
+							chip_info->p_nvt_autotest_offset->pen_tip_y_noise_data_p2p);
+					if (!(*err_cnt)) {
+						seq_printf(s, "pen tip y noise p2p data failed at data[%d][%d] = %d [%d]\n",
+								i, j, pen_tip_y_noise_p2p_data[iArrayIndex],
+								chip_info->p_nvt_autotest_offset->pen_tip_y_noise_data_p2p);
+					}
+					(*err_cnt)++;
+				}
+
+				/* pen ring x noise */
+				if(pen_ring_x_noise_p2p_data[iArrayIndex] <
+						chip_info->p_nvt_autotest_offset->pen_ring_x_noise_data_p2p) {
+					pen_ring_x_noise_p2p_result = -NVT_MP_FAIL;
+					pen_ring_x_noise_p2p_record[iArrayIndex] = 1;
+					TPD_INFO("pen ring x noise p2p data failed at data[%d][%d] = %d [%d]\n",
+							i, j, pen_ring_x_noise_p2p_data[iArrayIndex],
+							chip_info->p_nvt_autotest_offset->pen_ring_x_noise_data_p2p);
+					if (!(*err_cnt)) {
+						seq_printf(s, "pen ring x noise p2p data failed at data[%d][%d] = %d [%d]\n",
+								i, j, pen_ring_x_noise_p2p_data[iArrayIndex],
+								chip_info->p_nvt_autotest_offset->pen_ring_x_noise_data_p2p);
+					}
+					(*err_cnt)++;
+				}
+
+				/* pen ring y noise */
+				if(pen_ring_y_noise_p2p_data[iArrayIndex] <
+						chip_info->p_nvt_autotest_offset->pen_ring_y_noise_data_p2p) {
+					pen_ring_y_noise_p2p_result = -NVT_MP_FAIL;
+					pen_ring_y_noise_p2p_record[iArrayIndex] = 1;
+					TPD_INFO("pen ring y noise p2p data failed at data[%d][%d] = %d [%d]\n",
+							i, j, pen_ring_y_noise_p2p_data[iArrayIndex],
+							chip_info->p_nvt_autotest_offset->pen_ring_y_noise_data_p2p);
+					if (!(*err_cnt)) {
+						seq_printf(s, "pen ring y noise p2p data failed at data[%d][%d] = %d [%d]\n",
+								i, j, pen_ring_y_noise_p2p_data[iArrayIndex],
+								chip_info->p_nvt_autotest_offset->pen_ring_y_noise_data_p2p);
+					}
+					(*err_cnt)++;
+				}
+			}
+		}
+	} else {
+		TPD_INFO("pen noise p2p criteria are all zero\n");
+		pen_tip_x_noise_p2p_result = NVT_MP_PASS;
+		pen_tip_y_noise_p2p_result = NVT_MP_PASS;
+		pen_ring_x_noise_p2p_result = NVT_MP_PASS;
+		pen_ring_y_noise_p2p_result = NVT_MP_PASS;
+	}
+
 	/*---Leave Test Mode---*/
 MEM_ALLOC_ERR:
 	tp_devm_kfree(&chip_info->s_client->dev, (void **)&pen_tip_x_noise_p_data, buf_len);
@@ -7327,10 +7925,23 @@ MEM_ALLOC_ERR:
 	tp_devm_kfree(&chip_info->s_client->dev, (void **)&pen_ring_y_noise_p_record, buf_len);
 	tp_devm_kfree(&chip_info->s_client->dev, (void **)&pen_ring_y_noise_n_record, buf_len);
 
+	/* add for pen noise p2p check */
+	tp_devm_kfree(&chip_info->s_client->dev, (void **)&pen_tip_x_noise_p2p_data, buf_len);
+	tp_devm_kfree(&chip_info->s_client->dev, (void **)&pen_tip_y_noise_p2p_data, buf_len);
+	tp_devm_kfree(&chip_info->s_client->dev, (void **)&pen_ring_x_noise_p2p_data, buf_len);
+	tp_devm_kfree(&chip_info->s_client->dev, (void **)&pen_ring_y_noise_p2p_data, buf_len);
+
+	tp_devm_kfree(&chip_info->s_client->dev, (void **)&pen_tip_x_noise_p2p_record, buf_len);
+	tp_devm_kfree(&chip_info->s_client->dev, (void **)&pen_tip_y_noise_p2p_record, buf_len);
+	tp_devm_kfree(&chip_info->s_client->dev, (void **)&pen_ring_x_noise_p2p_record, buf_len);
+	tp_devm_kfree(&chip_info->s_client->dev, (void **)&pen_ring_y_noise_p2p_record, buf_len);
+
 	return (pen_tip_x_noise_p_result + pen_tip_x_noise_n_result +
 		pen_tip_y_noise_p_result + pen_tip_y_noise_n_result +
 		pen_ring_x_noise_p_result + pen_ring_x_noise_n_result +
-		pen_ring_y_noise_p_result + pen_ring_y_noise_n_result);
+		pen_ring_y_noise_p_result + pen_ring_y_noise_n_result +
+		pen_tip_x_noise_p2p_result + pen_tip_y_noise_p2p_result +
+		pen_ring_x_noise_p2p_result + pen_ring_y_noise_p2p_result);
 }
 
 static int nvt_fw_noise_test(struct seq_file *s, void *chip_data,
@@ -8480,10 +9091,58 @@ static int nvt_autotest_preoperation(struct seq_file *s, void *chip_data,
 			case TYPE_PEN_Y_TIP       : NVT_LIMIT_LOADING(pen_tip_y_data)       ; break;
 			case TYPE_PEN_X_RING      : NVT_LIMIT_LOADING(pen_ring_x_data)      ; break;
 			case TYPE_PEN_Y_RING      : NVT_LIMIT_LOADING(pen_ring_y_data)      ; break;
-			case TYPE_PEN_X_TIP_NOISE : NVT_LIMIT_LOADING(pen_tip_x_noise_data) ; break;
-			case TYPE_PEN_Y_TIP_NOISE : NVT_LIMIT_LOADING(pen_tip_y_noise_data) ; break;
-			case TYPE_PEN_X_RING_NOISE: NVT_LIMIT_LOADING(pen_ring_x_noise_data); break;
-			case TYPE_PEN_Y_RING_NOISE: NVT_LIMIT_LOADING(pen_ring_y_noise_data); break;
+			case TYPE_PEN_X_TIP_NOISE :
+				NVT_LIMIT_LOADING(pen_tip_x_noise_data);
+				if (item_head->para_num) {
+					p_data32 = (int32_t *)(
+							ts->com_test_data.limit_fw->data + p_item_offset[m] +
+							sizeof(struct auto_test_item_header));
+					chip_info->p_nvt_autotest_offset->pen_tip_x_noise_data_p2p = p_data32[0];
+					TPD_INFO("pen_tip_x_noise_data_p2p = %d\n",
+							chip_info->p_nvt_autotest_offset->pen_tip_x_noise_data_p2p);
+				} else {
+					chip_info->p_nvt_autotest_offset->pen_tip_x_noise_data_p2p = 0;
+				}
+				break;
+			case TYPE_PEN_Y_TIP_NOISE :
+				NVT_LIMIT_LOADING(pen_tip_y_noise_data);
+				if (item_head->para_num) {
+					p_data32 = (int32_t *)(
+							ts->com_test_data.limit_fw->data + p_item_offset[m] +
+							sizeof(struct auto_test_item_header));
+					chip_info->p_nvt_autotest_offset->pen_tip_y_noise_data_p2p = p_data32[0];
+					TPD_INFO("pen_tip_y_noise_data_p2p = %d\n",
+							chip_info->p_nvt_autotest_offset->pen_tip_y_noise_data_p2p);
+				} else {
+					chip_info->p_nvt_autotest_offset->pen_tip_y_noise_data_p2p = 0;
+				}
+				break;
+			case TYPE_PEN_X_RING_NOISE:
+				NVT_LIMIT_LOADING(pen_ring_x_noise_data);
+				if (item_head->para_num) {
+					p_data32 = (int32_t *)(
+							ts->com_test_data.limit_fw->data + p_item_offset[m] +
+							sizeof(struct auto_test_item_header));
+					chip_info->p_nvt_autotest_offset->pen_ring_x_noise_data_p2p = p_data32[0];
+					TPD_INFO("pen_ring_x_noise_data_p2p = %d\n",
+							chip_info->p_nvt_autotest_offset->pen_ring_x_noise_data_p2p);
+				} else {
+					chip_info->p_nvt_autotest_offset->pen_ring_x_noise_data_p2p = 0;
+				}
+				break;
+			case TYPE_PEN_Y_RING_NOISE:
+				NVT_LIMIT_LOADING(pen_ring_y_noise_data);
+				if (item_head->para_num) {
+					p_data32 = (int32_t *)(
+							ts->com_test_data.limit_fw->data + p_item_offset[m] +
+							sizeof(struct auto_test_item_header));
+					chip_info->p_nvt_autotest_offset->pen_ring_y_noise_data_p2p = p_data32[0];
+					TPD_INFO("pen_ring_y_noise_data_p2p = %d\n",
+							chip_info->p_nvt_autotest_offset->pen_ring_y_noise_data_p2p);
+				} else {
+					chip_info->p_nvt_autotest_offset->pen_ring_y_noise_data_p2p = 0;
+				}
+				break;
 			default:
 				TPD_INFO("[%d] unknown pen item bit \n", item_head->item_bit);
 			break;
@@ -8573,6 +9232,10 @@ static int nvt_autotest_endoperation(struct seq_file *s, void *chip_data,
 	return 0;
 }
 
+static int32_t raw_cap_data_restriction(int32_t val, int raw_cap_restriction)
+{
+	return val * raw_cap_restriction / 100;
+}
 
 #ifdef CONFIG_OPLUS_TP_APK
 
@@ -9041,6 +9704,14 @@ static int nvt_tp_probe(struct spi_device *client)
 		goto err_register_driver;
 	}
 
+	/* set spi cs pin to high for normal boot */
+	if (tp_cs_gpio_notifier) {
+		tp_cs_gpio_notifier(1, ts->tp_index);
+		TPD_INFO("%s: set spi cs pin to high for normal boot.\n", __func__);
+	} else {
+		TPD_INFO("%s: tp_cs_gpio_notifier is null.\n", __func__);
+	}
+
 	ts->tp_suspend_order = TP_LCD_SUSPEND;
 	ts->tp_resume_order = LCD_TP_RESUME;
 	chip_info->is_sleep_writed = false;
@@ -9051,6 +9722,18 @@ static int nvt_tp_probe(struct spi_device *client)
 
 	nvt_prase_dts(ts->dev, chip_info);
 
+	/* Init realtime diff data record */
+	chip_info->tp_data_record_support = ts->tp_data_record_support;
+	chip_info->differ_print_every_frame = 0;
+	chip_info->realtime_diff_size = chip_info->hw_res->rx_num * chip_info->hw_res->tx_num + NVT_REALTIME_FRAME_COUNT_SIZE;
+
+	if (chip_info->tp_data_record_support) {
+		chip_info->realtime_diff_data = tp_kzalloc(chip_info->realtime_diff_size, GFP_KERNEL);
+		if (chip_info->realtime_diff_data == NULL) {
+			TPD_INFO("realtime_diff_data tp_kzalloc error!\n");
+			goto err_realtime_diff_data;
+		}
+	}
 
 	/*reset esd handle time interval*/
 	if (ts->esd_handle_support) {
@@ -9100,6 +9783,9 @@ static int nvt_tp_probe(struct spi_device *client)
 	}
 
 	return 0;
+
+err_realtime_diff_data:
+	tp_kfree((void **)&chip_info->realtime_diff_data);
 
 err_register_driver:
 	common_touch_data_free(ts);

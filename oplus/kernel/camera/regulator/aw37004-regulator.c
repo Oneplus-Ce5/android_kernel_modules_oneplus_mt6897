@@ -388,6 +388,7 @@ static int aw37004_i2c_probe(struct i2c_client *i2c,
         dev_info(&i2c->dev, "get product id of regulator(slaveId:0x%x)\n", dev_info[index].aw37004_slave_id);
         i2c->addr = dev_info[index].aw37004_slave_id;
         ret = regmap_read(pdata->regmap, dev_info[index].chip_id_reg, &data);
+        access_time = 3;
         while(ret<0 && --access_time) {
             mdelay(2);
             ret = regmap_read(pdata->regmap, dev_info[index].chip_id_reg, &data);

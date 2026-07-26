@@ -94,6 +94,9 @@
 	(IS_BSS_AIS(_bss_info) && \
 	(_bss_info->fgIsAisCsaPending || _bss_info->fgIsAisSwitchingChnl))
 
+#define IS_AIS_CONN_BSSDESC(_ais_info, _bssdesc) \
+    (!!(_bssdesc->fgIsConnected & aisGetBssIndexBmap(_ais_info)))
+
 #if (CFG_TC10_FEATURE == 1)
 #define RCPI_FOR_DONT_ROAM                  80 /*-70dbm*/
 #else
@@ -268,7 +271,7 @@ struct AIS_SPECIFIC_BSS_INFO {
 
 	/* Support AP Selection */
 #if CFG_SUPPORT_ROAMING_SKIP_ONE_AP
-	uint8_t	ucRoamSkipTimes;
+	uint8_t ucRoamSkipTimes;
 	u_int8_t fgGoodRcpiArea;
 	u_int8_t fgPoorRcpiArea;
 #endif
@@ -1128,6 +1131,10 @@ struct IEEE_802_11_MIB *aisGetMib(
 struct ROAMING_INFO *aisGetRoamingInfo(
 	struct ADAPTER *prAdapter,
 	uint8_t ucBssIndex);
+
+struct ROAMING_REPORT_INFO *aisGetRoamingReport(
+   struct ADAPTER *prAdapter,
+   uint8_t ucBssIndex);
 #endif
 
 struct APS_INFO *aisGetApsInfo(

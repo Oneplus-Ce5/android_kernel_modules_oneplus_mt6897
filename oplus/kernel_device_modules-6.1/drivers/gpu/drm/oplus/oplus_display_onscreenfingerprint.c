@@ -83,6 +83,7 @@ extern struct oplus_demura_setting_table demura_setting;
 /* extern functions */
 extern void lcdinfo_notify(unsigned long val, void *v);
 extern int mtk_ddic_vdo_aod_ctrl(unsigned char aod_en, bool need_lock);
+extern bool oplus_apollo_unsupported(void);
 
 /* -------------------- oplus_ofp_params -------------------- */
 static struct oplus_ofp_params *oplus_ofp_get_params(void)
@@ -399,6 +400,24 @@ bool oplus_ofp_a_mirror_to_the_end_aod_mode_is_enabled(void)
 						&& (p_oplus_ofp_params->longrui_aod_mode & OPLUS_OFP_AOD_ON)
 							&& !((oplus_ofp_optical_new_solution_is_enabled() || oplus_ofp_video_mode_aod_fod_is_enabled())
 								&& p_oplus_ofp_params->dimlayer_hbm) && !oplus_ofp_local_hbm_is_enabled());
+}
+
+bool oplus_ofp_full_screen_aod_mode_is_enabled(void)
+{
+	struct oplus_ofp_params *p_oplus_ofp_params = oplus_ofp_get_params();
+
+	if (!p_oplus_ofp_params) {
+		OFP_ERR("Invalid params\n");
+		return false;
+	}
+
+	if (!oplus_ofp_is_supported()) {
+		OFP_DEBUG("ofp is not support, full screen aod mode is also not supported\n");
+		return false;
+	}
+
+	return (bool)((p_oplus_ofp_params->longrui_aod_config & OPLUS_OFP_FULL_SCREEN_AOD_CONFIG)
+					&& (p_oplus_ofp_params->longrui_aod_mode & OPLUS_OFP_FULL_SCREEN_AOD_MODE));
 }
 
 /* aod unlocking value update */
@@ -1340,6 +1359,8 @@ static int oplus_ofp_set_panel_hbm(struct drm_crtc *crtc, bool hbm_en)
 int oplus_ofp_hbm_handle(void *drm_crtc, void *mtk_crtc_state, void *cmdq_pkt)
 {
 	int hbm_en = 0;
+	unsigned int refresh_rate = 0;
+	struct mtk_drm_crtc *mtk_crtc = NULL;
 	struct drm_crtc *crtc = drm_crtc;
 	struct mtk_crtc_state *state = mtk_crtc_state;
 	struct cmdq_pkt *cmdq_handle = cmdq_pkt;
@@ -1355,6 +1376,13 @@ int oplus_ofp_hbm_handle(void *drm_crtc, void *mtk_crtc_state, void *cmdq_pkt)
 		return -EFAULT;
 	}
 
+	mtk_crtc = to_mtk_crtc(crtc);
+	if (!mtk_crtc) {
+		OFP_ERR("Invalid params\n");
+		return -EFAULT;
+	}
+	refresh_rate = drm_mode_vrefresh(&mtk_crtc->base.state->adjusted_mode);
+
 	oplus_disp_trace_begin("oplus_ofp_hbm_handle");
 
 	hbm_en = state->prop_val[CRTC_PROP_HBM_ENABLE] & OPLUS_OFP_PROPERTY_DIMLAYER_AND_PRESSICON;
@@ -1364,7 +1392,16 @@ int oplus_ofp_hbm_handle(void *drm_crtc, void *mtk_crtc_state, void *cmdq_pkt)
 		if ((!state->prop_val[CRTC_PROP_DOZE_ACTIVE] && hbm_en > 0 && oplus_display_brightness != 0)
 			|| (state->prop_val[CRTC_PROP_DOZE_ACTIVE] && hbm_en > 1 && oplus_display_brightness != 0)) {
 			OFP_DEBUG("set hbm on\n");
-			oplus_ofp_set_panel_hbm(crtc, true);
+			if (oplus_ofp_video_mode_30hz_aod_is_enabled()) {
+				if (refresh_rate == 120) {
+					oplus_ofp_set_panel_hbm(crtc, true);
+				} else {
+					OFP_INFO("refresh not 120fps\n");
+				}
+
+			} else {
+				oplus_ofp_set_panel_hbm(crtc, true);
+			}
 
 			if (!oplus_ofp_local_hbm_is_enabled()) {
 				/*bypass pq when enter hbm */
@@ -1728,11 +1765,13 @@ bool oplus_ofp_backlight_filter(void *drm_crtc, void *cmdq_pkt, unsigned int bl_
 				need_filter_backlight = true;
 			}
 		}
-	} else if (p_oplus_ofp_params->aod_unlocking && p_oplus_ofp_params->fp_press && bl_level) {
+	} else if (p_oplus_ofp_params->aod_unlocking && p_oplus_ofp_params->fp_press && bl_level
+				&& !oplus_ofp_full_screen_aod_mode_is_enabled()
+				&& (!oplus_ofp_video_mode_30hz_aod_is_enabled() && oplus_ofp_get_hbm_state())) {
 		OFP_INFO("aod unlocking is true, filter backlight setting\n");
 		need_filter_backlight = true;
 	} else if (!p_oplus_ofp_params->aod_unlocking && !p_oplus_ofp_params->doze_active
-				&& (hbm_enable & OPLUS_OFP_PROPERTY_DIMLAYER_AND_PRESSICON) && bl_level) {
+				&& (hbm_enable & OPLUS_OFP_PROPERTY_DIM_LAYER) && bl_level) {
 		/* backlight will affect hbm on time in some panel, need to separate the 51 cmd for stable hbm on time */
 		OFP_INFO("dim layer exist, filter backlight %u setting in advance\n", bl_level);
 		need_filter_backlight = true;
@@ -1741,7 +1780,8 @@ bool oplus_ofp_backlight_filter(void *drm_crtc, void *cmdq_pkt, unsigned int bl_
 		need_filter_backlight = true;
 	} else if (!oplus_ofp_get_aod_state() && (hbm_enable & OPLUS_OFP_PROPERTY_AOD_LAYER) && bl_level
 				&& !((p_oplus_ofp_params->longrui_aod_config & OPLUS_OFP_A_MIRROR_TO_THE_END_AOD_CONFIG)
-					&& (p_oplus_ofp_params->longrui_aod_mode & OPLUS_OFP_A_MIRROR_TO_THE_END_AOD_MODE))) {
+					&& (p_oplus_ofp_params->longrui_aod_mode & OPLUS_OFP_A_MIRROR_TO_THE_END_AOD_MODE))
+				&& !oplus_ofp_full_screen_aod_mode_is_enabled()) {
 		OFP_INFO("aod layer exist, filter backlight %u setting\n", bl_level);
 		need_filter_backlight = true;
 	} else if (p_oplus_ofp_params->dimlayer_hbm || hbm_enable) {
@@ -1755,6 +1795,22 @@ bool oplus_ofp_backlight_filter(void *drm_crtc, void *cmdq_pkt, unsigned int bl_
 	return need_filter_backlight;
 }
 EXPORT_SYMBOL(oplus_ofp_backlight_filter);
+
+int oplus_ofp_lhbm_setbacklight(void *dsi)
+{
+	struct mtk_dsi *mtk_dsi = dsi;
+	bool lhbm_pressed_icon_on;
+
+	if (!mtk_dsi) {
+		return -EINVAL;
+	}
+	if((oplus_ofp_is_supported()) && (oplus_ofp_get_hbm_state())) {
+		lhbm_pressed_icon_on = true;
+		mtk_ddp_comp_io_cmd(&mtk_dsi->ddp_comp, NULL, OPLUS_OFP_SET_LHBM_PRESSED_ICON, &lhbm_pressed_icon_on);
+	}
+	return 1;
+}
+EXPORT_SYMBOL(oplus_ofp_lhbm_setbacklight);
 
 int oplus_ofp_aod_off_backlight_recovery(void *drm_crtc, void *mtk_crtc_state, void *cmdq_pkt)
 {
@@ -1771,7 +1827,7 @@ int oplus_ofp_aod_off_backlight_recovery(void *drm_crtc, void *mtk_crtc_state, v
 	struct mtk_panel_ext *ext = NULL;
 	struct oplus_ofp_params *p_oplus_ofp_params = oplus_ofp_get_params();
 
-	if(oplus_ofp_video_mode_30hz_aod_is_enabled())
+	if(oplus_ofp_video_mode_30hz_aod_is_enabled() && !oplus_apollo_unsupported())
 		return 0;
 
 	mtk_crtc = to_mtk_crtc(crtc);
@@ -1882,7 +1938,8 @@ int oplus_ofp_doze_status_handle(bool doze_enable, void *drm_crtc, void *mtk_pan
 		if (oplus_ofp_is_supported()) {
 			/* hbm mode -> normal mode -> aod mode */
 			if (oplus_ofp_get_hbm_state() == true) {
-				if (mtk_crtc_is_frame_trigger_mode(crtc) || oplus_ofp_video_mode_aod_fod_is_enabled()) {
+				if ((mtk_crtc_is_frame_trigger_mode(crtc) && !oplus_ofp_full_screen_aod_mode_is_enabled())
+						|| (oplus_ofp_video_mode_aod_fod_is_enabled() && !oplus_ofp_full_screen_aod_mode_is_enabled())) {
 					struct mtk_panel_ext *ext = mtk_panel_ext;
 
 					oplus_disp_trace_begin("oplus_ofp_hbm_off_before_doze_enable");
@@ -1914,12 +1971,15 @@ int oplus_ofp_doze_status_handle(bool doze_enable, void *drm_crtc, void *mtk_pan
 		}
 /* #ifdef OPLUS_ADFR */
 		/* switch to te */
-		if (oplus_adfr_is_support() && (oplus_adfr_get_vsync_mode() == OPLUS_EXTERNAL_TE_TP_VSYNC)) {
+		if (oplus_adfr_is_support() && (oplus_adfr_get_vsync_mode() == OPLUS_EXTERNAL_TE_TP_VSYNC)
+				&& !oplus_ofp_full_screen_aod_mode_is_enabled()) {
 			oplus_adfr_aod_fod_vsync_switch(mtk_crtc, true);
 		}
 /* #endif */ /* OPLUS_ADFR */
 
-		oplus_ofp_set_aod_state(true);
+		if (!oplus_ofp_full_screen_aod_mode_is_enabled()) {
+			oplus_ofp_set_aod_state(true);
+		}
 	} else {
 		oplus_ofp_aod_off_status_handle(mtk_crtc);
 	}
@@ -2234,7 +2294,8 @@ int oplus_ofp_aod_off_set(void)
 	if (oplus_ofp_get_aod_state() && p_oplus_ofp_params->doze_active != 0) {
 		OFP_INFO("queue aod off set work\n");
 		queue_work(p_oplus_ofp_params->aod_off_set_wq, &p_oplus_ofp_params->aod_off_set_work);
-		oplus_ofp_set_aod_state(false);
+		if(!oplus_ofp_video_mode_30hz_aod_is_enabled())
+			oplus_ofp_set_aod_state(false);
 	}
 	oplus_disp_trace_end("oplus_ofp_aod_off_set");
 
@@ -3434,6 +3495,9 @@ ssize_t oplus_ofp_get_longrui_aod_config_attr(struct kobject *obj,
 bool g_gamma_regs_read_done = false;
 EXPORT_SYMBOL(g_gamma_regs_read_done);
 
+bool g_elvss_regs_read_done = false;
+EXPORT_SYMBOL(g_elvss_regs_read_done);
+
 char regs1[AC178_GAMMA_COMPENSATION_READ_LENGTH] = {0};
 EXPORT_SYMBOL(regs1);
 char regs2[AC178_GAMMA_COMPENSATION_READ_LENGTH] = {0};
@@ -3520,6 +3584,130 @@ static int oplus_panel_ac178_gamma_compensation(void *dsi)
 	return 0;
 }
 
+static int oplus_panel_ae174_gamma_compensation(void *dsi)
+{
+	u32 retry_count = 0;
+	u32 index = 0;
+	u32 cnt = 0;
+	char print_buf[OPLUS_DSI_CMD_PRINT_BUF_SIZE] = {0};
+	char regs1_last[AC178_GAMMA_COMPENSATION_READ_LENGTH] = {0};
+	char regs2_last[AC178_GAMMA_COMPENSATION_READ_LENGTH] = {0};
+	char regs3_last[AC178_GAMMA_COMPENSATION_READ_LENGTH] = {0};
+	const char reg_base[AC178_GAMMA_COMPENSATION_READ_LENGTH] = {0};
+	char switch_page1[6] = {0xF0, 0x55, 0xAA, 0x52, 0x08, 0x02};
+	char switch_page2[2] = {0xBF, 0x0B};
+	char switch_page3[2] = {0x6F, 0x0C};
+
+	while (!g_gamma_regs_read_done && retry_count < AC178_GAMMA_COMPENSATION_READ_RETRY_MAX) {
+		pr_info("read gamma compensation regs, retry_count=%d\n", retry_count);
+		memset(regs1, 0, AC178_GAMMA_COMPENSATION_READ_LENGTH);
+		memset(regs2, 0, AC178_GAMMA_COMPENSATION_READ_LENGTH);
+		memset(regs3, 0, AC178_GAMMA_COMPENSATION_READ_LENGTH);
+		memset(print_buf, 0, OPLUS_DSI_CMD_PRINT_BUF_SIZE);
+
+		oplus_ddic_dsi_send_cmd(6, switch_page1);
+		oplus_ddic_dsi_send_cmd(2, switch_page2);
+		oplus_ddic_dsi_send_cmd(2, switch_page3);
+
+		oplus_mtk_read_ddic_v2(AC178_GAMMA_COMPENSATION_READ_REG1, AC178_GAMMA_COMPENSATION_READ_LENGTH, regs1);
+		cnt = 0;
+		memset(print_buf, 0, OPLUS_DSI_CMD_PRINT_BUF_SIZE);
+		for (index = 0; index < AC178_GAMMA_COMPENSATION_READ_LENGTH; index++) {
+			cnt += snprintf(print_buf + cnt, 4, "%02X ", regs1[index]);
+		}
+		pr_info("read regs1 len=%d, buf=[%s]\n", AC178_GAMMA_COMPENSATION_READ_LENGTH, print_buf);
+
+		oplus_ddic_dsi_send_cmd(2, switch_page3);
+
+		oplus_mtk_read_ddic_v2(AC178_GAMMA_COMPENSATION_READ_REG2, AC178_GAMMA_COMPENSATION_READ_LENGTH, regs2);
+		cnt = 0;
+		memset(print_buf, 0, OPLUS_DSI_CMD_PRINT_BUF_SIZE);
+		for (index = 0; index < AC178_GAMMA_COMPENSATION_READ_LENGTH; index++) {
+			cnt += snprintf(print_buf + cnt, 4, "%02X ", regs2[index]);
+		}
+		pr_info("read regs2 len=%d, buf=[%s]\n", AC178_GAMMA_COMPENSATION_READ_LENGTH, print_buf);
+
+		oplus_ddic_dsi_send_cmd(2, switch_page3);
+
+		oplus_mtk_read_ddic_v2(AC178_GAMMA_COMPENSATION_READ_REG3, AC178_GAMMA_COMPENSATION_READ_LENGTH, regs3);
+		cnt = 0;
+		memset(print_buf, 0, OPLUS_DSI_CMD_PRINT_BUF_SIZE);
+		for (index = 0; index < AC178_GAMMA_COMPENSATION_READ_LENGTH; index++) {
+			cnt += snprintf(print_buf + cnt, 4, "%02X ", regs3[index]);
+		}
+		pr_info("read regs3 len=%d, buf=[%s]\n", AC178_GAMMA_COMPENSATION_READ_LENGTH, print_buf);
+		if (!strncmp(regs1, reg_base, AC178_GAMMA_COMPENSATION_READ_LENGTH) ||
+			!strncmp(regs2, reg_base, AC178_GAMMA_COMPENSATION_READ_LENGTH) ||
+			!strncmp(regs3, reg_base, AC178_GAMMA_COMPENSATION_READ_LENGTH) ||
+			strncmp(regs1, regs1_last, AC178_GAMMA_COMPENSATION_READ_LENGTH) ||
+			strncmp(regs2, regs2_last, AC178_GAMMA_COMPENSATION_READ_LENGTH) ||
+			strncmp(regs3, regs3_last, AC178_GAMMA_COMPENSATION_READ_LENGTH)) {
+			pr_info("gamma compensation regs is invalid, retry\n");
+			memcpy(regs1_last, regs1, AC178_GAMMA_COMPENSATION_READ_LENGTH);
+			memcpy(regs2_last, regs2, AC178_GAMMA_COMPENSATION_READ_LENGTH);
+			memcpy(regs3_last, regs3, AC178_GAMMA_COMPENSATION_READ_LENGTH);
+			retry_count++;
+			continue;
+		}
+		g_gamma_regs_read_done = true;
+
+		break;
+	}
+
+	if (!g_gamma_regs_read_done) {
+		return -EFAULT;
+	}
+
+	return 0;
+}
+
+char regs4[AE174_ELVSS_READ_LENGTH] = {0};
+EXPORT_SYMBOL(regs4);
+static int oplus_panel_ae174_elvss_read(void *dsi)
+{
+	u32 retry_count = 0;
+	u32 index = 0;
+	u32 cnt = 0;
+	char print_buf[OPLUS_DSI_CMD_PRINT_BUF_SIZE] = {0};
+	char regs_last[AE174_ELVSS_READ_LENGTH] = {0};
+	const char reg_base[AE174_ELVSS_READ_LENGTH] = {0};
+	char switch_page1[6] = {0xF0, 0x55, 0xAA, 0x52, 0x08, 0x00};
+	char switch_page2[2] = {0x6F, 0x08};
+
+	while (!g_elvss_regs_read_done && retry_count < AE174_ELVSS_READ_RETRY_MAX) {
+		pr_info("read elvss regs4, retry_count=%d\n", retry_count);
+		memset(regs4, 0, AE174_ELVSS_READ_LENGTH);
+		memset(print_buf, 0, OPLUS_DSI_CMD_PRINT_BUF_SIZE);
+
+		oplus_ddic_dsi_send_cmd(6, switch_page1);
+		oplus_ddic_dsi_send_cmd(2, switch_page2);
+
+		oplus_mtk_read_ddic_v2(AE174_ELVSS_READ_REG, AE174_ELVSS_READ_LENGTH, regs4);
+		cnt = 0;
+		memset(print_buf, 0, OPLUS_DSI_CMD_PRINT_BUF_SIZE);
+		for (index = 0; index < AE174_ELVSS_READ_LENGTH; index++) {
+			cnt += snprintf(print_buf + cnt, 4, "%02X ", regs4[index]);
+		}
+		pr_info("read elvss regs4 len=%d, buf=[%s]\n", AE174_ELVSS_READ_LENGTH, print_buf);
+
+		if (!strncmp(regs4, reg_base, AE174_ELVSS_READ_LENGTH)) {
+			pr_info("elvss regs is invalid, retry\n");
+			memcpy(regs_last, regs4, AE174_ELVSS_READ_LENGTH);
+			retry_count++;
+			continue;
+		}
+		g_elvss_regs_read_done = true;
+
+		break;
+	}
+
+	if (!g_elvss_regs_read_done) {
+		return -EFAULT;
+	}
+
+	return 0;
+}
+
 int oplus_panel_ext_init(struct drm_crtc *crtc)
 {
 	struct mtk_drm_crtc *mtk_crtc;
@@ -3571,6 +3759,14 @@ int oplus_panel_ext_init(struct drm_crtc *crtc)
 		|| !strcmp("aa597_p_7_a0025_dsi_vdo", panel_name))
 		&& !g_gamma_regs_read_done) {
 		rc |= oplus_panel_ac178_gamma_compensation(dsi);
+	}
+	if((!strcmp("ae174_p_1_a0037_cmd_panel", panel_name))
+	   && !g_gamma_regs_read_done) {
+		rc |= oplus_panel_ae174_gamma_compensation(dsi);
+	}
+	if((!strcmp("ae174_p_1_a0037_cmd_panel", panel_name))
+	   && !g_elvss_regs_read_done) {
+		rc |= oplus_panel_ae174_elvss_read(dsi);
 	}
 	return rc;
 }

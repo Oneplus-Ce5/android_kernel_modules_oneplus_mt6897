@@ -40,6 +40,7 @@ unsigned int get_prj(void);
 unsigned int is_project(int project);
 unsigned int get_Oplus_Boot_Mode(void);
 unsigned int get_PCB_Version(void);
+unsigned int get_RF_ID(void);
 unsigned int get_audio(void);
 unsigned int get_dtsiNo(void);
 unsigned char get_oplus_feature(OplusBoardFeatureMask feature_num);

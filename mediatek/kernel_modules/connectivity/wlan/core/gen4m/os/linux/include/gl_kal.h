@@ -129,6 +129,8 @@ extern u_int8_t wlan_perf_monitor_force_enable;
 
 #define TX_STREAM_ACCELERATE_FLAG (0x3)
 
+#define TX_STREAM_ACCELERATE_FLAG (0x3)
+
 #define PERF_MON_INIT_BIT       (0)
 #define PERF_MON_DISABLE_BIT    (1)
 #define PERF_MON_STOP_BIT       (2)
@@ -2346,11 +2348,12 @@ kalChannelFormatSwitch(struct cfg80211_chan_def *channel_def,
 		struct ieee80211_channel *channel,
 		struct RF_CHANNEL_INFO *prRfChnlInfo);
 
+uint8_t kal_napi_schedule(struct napi_struct *n);
+
 #if CFG_SUPPORT_RX_GRO
 uint8_t kalRxGroInit(struct net_device *prDev);
 uint32_t kal_is_skb_gro(struct ADAPTER *prAdapter, uint8_t ucBssIdx);
 void kal_gro_flush(struct ADAPTER *prAdapter);
-void kal_napi_schedule(struct napi_struct *n);
 int kalNapiPoll(struct napi_struct *napi, int budget);
 uint8_t kalNapiInit(struct GLUE_INFO *prGlueInfo);
 uint8_t kalNapiUninit(struct GLUE_INFO *prGlueInfo);
@@ -2682,6 +2685,11 @@ void kalSetPcieGen(struct ADAPTER *prAdapter);
 #if CFG_SUPPORT_TPUT_FACTOR
 void kalTputFactorUpdate(struct ADAPTER *prAdapter);
 #endif
+
+#if (CFG_SUPPORT_ROAMING == 1)
+void kalRoamingReport(struct ADAPTER *prAdapter,
+   uint8_t ucBssIndex, u_int8_t fgSuccess);
+#endif /* CFG_SUPPORT_ROAMING == 1 */
 
 #endif /* _GL_KAL_H */
 

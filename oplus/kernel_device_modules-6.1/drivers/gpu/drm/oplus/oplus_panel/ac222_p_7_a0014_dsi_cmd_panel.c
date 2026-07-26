@@ -1569,7 +1569,7 @@ static int mtk_panel_ext_param_get(struct drm_panel *panel, struct drm_connector
 	struct drm_display_mode *m = get_mode_by_id(connector, id);
 
 	m_vrefresh = drm_mode_vrefresh(m);
-	DISP_INFO("%s: vrefresh=%d\n", __func__, drm_mode_vrefresh(m));
+	DISP_DEBUG("%s: vrefresh=%d\n", __func__, drm_mode_vrefresh(m));
 
 	if (m_vrefresh == 60) {
 		*ext_param = &ext_params[2];

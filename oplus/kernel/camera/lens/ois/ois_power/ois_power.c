@@ -34,6 +34,8 @@
 #define LOG_ERR(fmt, args...) pr_err(DRV_NAME" E [%s] " fmt, __func__, ##args)
 #define LOG_DBG(cond, ...) do { if ((cond)) { LOG_INF(__VA_ARGS__); } }while(0)
 
+extern unsigned int get_project(void);
+
 struct ois_power_device {
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_subdev subdev;
@@ -113,6 +115,7 @@ static int ois1_power_enable(struct hf_device *hfdev, int sensor_type, int en)
 	struct task_struct *disable_task = NULL;
 	int ret = 0;
 	int ret1 = 0;
+	int prj_id = 0;
 	printk("oisdebug:ois1_power_enable\n");
 	if (0 == hfdev) {
 		LOG_ERR("hfdev is null!! return error");
@@ -129,7 +132,13 @@ static int ois1_power_enable(struct hf_device *hfdev, int sensor_type, int en)
 	if (en) {
 		mutex_lock(&ois_power_dev->enable_mutex);
 		ret = regulator_enable(ois_power_dev->vin);
-		ret1 = regulator_set_voltage(ois_power_dev->vin, 2800000, 2800000);
+		prj_id = get_project();
+		LOG_INF("project: %d", prj_id);
+		if ((24749 == prj_id) || (24622 == prj_id)) {
+			ret1 = regulator_set_voltage(ois_power_dev->vin, 3300000, 3300000);
+		} else {
+			ret1 = regulator_set_voltage(ois_power_dev->vin, 2800000, 2800000);
+		}
 		if (ret < 0 || ret1 < 0) {
 			mutex_unlock(&ois_power_dev->enable_mutex);
 			LOG_ERR("ois_power_dev->vin set failed ret[%d] ret1[%d]", ret, ret1);

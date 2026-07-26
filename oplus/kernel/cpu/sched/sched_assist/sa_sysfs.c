@@ -28,6 +28,10 @@
 #include "sa_pipeline.h"
 #endif
 
+#ifdef CONFIG_OPLUS_SCHED_GROUP_OPT
+#include "sa_group.h"
+#endif
+
 #define OPLUS_SCHEDULER_PROC_DIR		"oplus_scheduler"
 #define OPLUS_SCHEDASSIST_PROC_DIR		"sched_assist"
 
@@ -46,6 +50,9 @@ int global_sched_assist_scene;
 EXPORT_SYMBOL(global_sched_assist_scene);
 int global_lowend_plat_opt;
 EXPORT_SYMBOL(global_lowend_plat_opt);
+
+int global_sched_disable_camera_ux = 0;
+EXPORT_SYMBOL(global_sched_disable_camera_ux);
 
 pid_t global_ux_task_pid = -1;
 pid_t global_im_flag_pid = -1;
@@ -139,6 +146,41 @@ static ssize_t proc_sched_assist_enabled_read(struct file *file, char __user *bu
 	size_t len = 0;
 
 	len = snprintf(buffer, sizeof(buffer), "enabled=%d\n", global_sched_assist_enabled);
+
+	return simple_read_from_buffer(buf, count, ppos, buffer, len);
+}
+
+static ssize_t proc_sched_disable_camera_ux_write(struct file *file, const char __user *buf,
+		size_t count, loff_t *ppos)
+{
+	char buffer[20];
+	int err, val;
+
+	memset(buffer, 0, sizeof(buffer));
+
+	if (count > sizeof(buffer) - 1)
+		count = sizeof(buffer) - 1;
+
+	if (copy_from_user(buffer, buf, count))
+		return -EFAULT;
+
+	buffer[count] = '\0';
+	err = kstrtoint(strstrip(buffer), 10, &val);
+	if (err)
+		return err;
+
+	global_sched_disable_camera_ux = val;
+
+	return count;
+}
+
+static ssize_t proc_sched_disable_camera_ux_read(struct file *file, char __user *buf,
+		size_t count, loff_t *ppos)
+{
+	char buffer[20];
+	size_t len = 0;
+
+	len = snprintf(buffer, sizeof(buffer), "disable=%d\n", global_sched_disable_camera_ux);
 
 	return simple_read_from_buffer(buf, count, ppos, buffer, len);
 }
@@ -383,8 +425,7 @@ static int read_task_ux(pid_t pid, pid_t tid, bool fromSysOrApp)
 	return ret;
 }
 
-static long write_task_ux(pid_t pid, pid_t tid, int ux_value, bool fromSysOrApp)
-{
+long write_task_ux(pid_t pid, pid_t tid, int ux_value, bool fromSysOrApp) {
 	long ret = -1;
 	struct task_struct *ux_task, *task;
 	int ux_orig;
@@ -505,6 +546,7 @@ static long write_task_ux(pid_t pid, pid_t tid, int ux_value, bool fromSysOrApp)
 
 	return ret;
 }
+EXPORT_SYMBOL_GPL(write_task_ux);
 
 static long proc_ux_task_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
@@ -1075,6 +1117,12 @@ static const struct proc_ops proc_sched_assist_enabled_fops = {
 	.proc_lseek		= default_llseek,
 };
 
+static const struct proc_ops proc_sched_disable_camera_ux_fops = {
+	.proc_write		= proc_sched_disable_camera_ux_write,
+	.proc_read		= proc_sched_disable_camera_ux_read,
+	.proc_lseek		= default_llseek,
+};
+
 static const struct proc_ops proc_sched_assist_scene_fops = {
 	.proc_write		= proc_sched_assist_scene_write,
 	.proc_read		= proc_sched_assist_scene_read,
@@ -1247,10 +1295,19 @@ int oplus_sched_assist_proc_init(void)
 		ux_err("failed to create proc node lowend_plat_opt\n");
 		remove_proc_entry("lowend_plat_opt", d_sched_assist);
 	}
+	proc_node = proc_create("sched_disable_camera_ux", 0666, d_sched_assist, &proc_sched_disable_camera_ux_fops);
+	if (!proc_node) {
+		ux_err("failed to create proc node sched_disable_camera_ux\n");
+		goto err_creat_sched_disable_camera_ux;
+	}
 
 	device_node = of_find_compatible_node(NULL, NULL, "oplus,sched_assit");
 	if (device_node)
 		disable_setting = 0;
+
+#ifdef CONFIG_OPLUS_SCHED_GROUP_OPT
+	oplus_sched_group_init(d_sched_assist);
+#endif
 
 #ifdef CONFIG_OPLUS_CPU_AUDIO_PERF
 	oplus_sched_assist_audio_proc_init(d_sched_assist);
@@ -1271,6 +1328,9 @@ err_creat_ux_task:
 
 err_creat_sched_assist_scene:
 	remove_proc_entry("sched_assist_enabled", d_sched_assist);
+
+err_creat_sched_disable_camera_ux:
+	remove_proc_entry("sched_disable_camera_ux", d_sched_assist);
 
 err_creat_sched_assist_enabled:
 	remove_proc_entry("debug_enabled", d_sched_assist);
@@ -1294,6 +1354,7 @@ void oplus_sched_assist_proc_deinit(void)
 	remove_proc_entry("ux_task", d_sched_assist);
 	remove_proc_entry("sched_assist_scene", d_sched_assist);
 	remove_proc_entry("sched_assist_enabled", d_sched_assist);
+	remove_proc_entry("sched_disable_camera_ux", d_sched_assist);
 	remove_proc_entry("lowend_plat_opt", d_sched_assist);
 	remove_proc_entry(OPLUS_SCHEDASSIST_PROC_DIR, d_oplus_scheduler);
 	remove_proc_entry(OPLUS_SCHEDULER_PROC_DIR, NULL);

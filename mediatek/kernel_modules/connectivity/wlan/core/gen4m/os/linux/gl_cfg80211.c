@@ -5348,9 +5348,13 @@ int testmode_reassoc(struct wiphy *wiphy,
 	uint8_t aucSSID[ELEM_MAX_LEN_SSID] = {0};
 	uint8_t ucBssIndex = 0;
 	uint16_t u2LinkIdBitmap = 0xFFFF;
+	struct ADAPTER *prAdapter;
+	struct AIS_FSM_INFO *prAisFsmInfo;
+	struct BSS_DESC *prBssDesc = NULL;
 
 	DBGLOG(INIT, TRACE, "command is %s\n", pcCommand);
 	WIPHY_PRIV(wiphy, prGlueInfo);
+	prAdapter = prGlueInfo->prAdapter;
 
 	ucBssIndex = wlanGetBssIdx(wdev->netdev);
 	if (!IS_BSS_INDEX_VALID(ucBssIndex))
@@ -5375,6 +5379,14 @@ int testmode_reassoc(struct wiphy *wiphy,
 			prConnSettings->aucSSID, prConnSettings->ucSSIDLen);
 
 		wlanHwAddrToBin(apcArgv[1], bssid);
+		prBssDesc = scanSearchBssDescByBssid(prAdapter, bssid);
+		prAisFsmInfo = aisGetAisFsmInfo(prAdapter, ucBssIndex);
+		if (prBssDesc && IS_AIS_CONN_BSSDESC(prAisFsmInfo, prBssDesc)) {
+		    DBGLOG(REQ, ERROR, MACSTR
+			" was already associated\n", MAC2STR(bssid));
+		    return WLAN_STATUS_FAILURE;
+		}
+
 		if (i4Argc >= 4)
 			i4Ret = kalkStrtou16(apcArgv[3], 0, &u2LinkIdBitmap);
 		if (i4Ret) {

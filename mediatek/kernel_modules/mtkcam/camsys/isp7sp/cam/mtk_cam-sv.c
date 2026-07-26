@@ -29,6 +29,7 @@
 // #ifdef OPLUS_FEATURE_CAMERA_COMMON
 #define CAMSV_DEBUG_DISABLE_SOF_INT 0
 // #endif /*OPLUS_FEATURE_CAMERA_COMMON*/
+#define CAMSV_DEBUG_ENABLE_IRQ_DETECTION 0
 
 static int debug_cam_sv;
 module_param(debug_cam_sv, int, 0644);
@@ -373,15 +374,37 @@ static int push_msgfifo(struct mtk_camsv_device *sv_dev,
 			struct mtk_camsys_irq_info *info)
 {
 	int len;
+	unsigned long flags;
 
+	spin_lock_irqsave(&sv_dev->msg_lock, flags);
 	if (unlikely(kfifo_avail(&sv_dev->msg_fifo) < sizeof(*info))) {
 		atomic_set(&sv_dev->is_fifo_overflow, 1);
+		spin_unlock_irqrestore(&sv_dev->msg_lock, flags);
 		return -1;
 	}
 
 	len = kfifo_in(&sv_dev->msg_fifo, info, sizeof(*info));
-	WARN_ON(len != sizeof(*info));
 
+	spin_unlock_irqrestore(&sv_dev->msg_lock, flags);
+	WARN_ON(len != sizeof(*info));
+	return 0;
+}
+
+static int pop_msgfifo(struct mtk_camsv_device *sv_dev,
+			struct mtk_camsys_irq_info *info)
+{
+	int len;
+	unsigned long flags;
+
+	spin_lock_irqsave(&sv_dev->msg_lock, flags);
+	if (kfifo_len(&sv_dev->msg_fifo) >= sizeof(*info)) {
+		len = kfifo_out(&sv_dev->msg_fifo, info, sizeof(*info));
+		spin_unlock_irqrestore(&sv_dev->msg_lock, flags);
+		WARN_ON(len != sizeof(*info));
+		return 1;
+	}
+
+	spin_unlock_irqrestore(&sv_dev->msg_lock, flags);
 	return 0;
 }
 
@@ -1766,6 +1789,7 @@ static irqreturn_t mtk_irq_camsv_sof(int irq, void *data)
 	}
 
 	// #ifdef OPLUS_FEATURE_CAMERA_COMMON
+#if CAMSV_DEBUG_ENABLE_IRQ_DETECTION
 	if (irq_info.sof_tags & sv_dev->last_tag) {
 		if (sv_dev->ts_ns) {
 			if (irq_info.ts_ns - sv_dev->ts_ns < 1000000) {
@@ -1786,6 +1810,7 @@ static irqreturn_t mtk_irq_camsv_sof(int irq, void *data)
 		}
 		sv_dev->ts_ns = irq_info.ts_ns;
 	}
+#endif
 	// #endif /*OPLUS_FEATURE_CAMERA_COMMON*/
 
 	if (irq_info.irq_type && push_msgfifo(sv_dev, &irq_info) == 0)
@@ -1931,11 +1956,7 @@ static irqreturn_t mtk_thread_irq_camsv(int irq, void *data)
 	if (unlikely(atomic_cmpxchg(&sv_dev->is_fifo_overflow, 1, 0)))
 		dev_info(sv_dev->dev, "msg fifo overflow\n");
 
-	while (kfifo_len(&sv_dev->msg_fifo) >= sizeof(irq_info)) {
-		int len = kfifo_out(&sv_dev->msg_fifo, &irq_info, sizeof(irq_info));
-
-		WARN_ON(len != sizeof(irq_info));
-
+	while (pop_msgfifo(sv_dev, &irq_info)) {
 #if CAMSV_DEBUG
 		dev_info(sv_dev->dev, "ts=%llu irq_type %d, req:0x%x/0x%x, tg_cnt:%d\n",
 			irq_info.ts_ns / 1000,
@@ -2095,6 +2116,8 @@ static int mtk_camsv_of_probe(struct platform_device *pdev,
 	int ret, num_clks, num_larbs, num_iommus, num_ports, smmus;
 	unsigned int larb_idx = 0;
 	unsigned int raw_lock_sel_addr = 0;
+
+	spin_lock_init(&sv_dev->msg_lock);
 
 	ret = of_property_read_u32(dev->of_node, "mediatek,camsv-id",
 						       &sv_dev->id);

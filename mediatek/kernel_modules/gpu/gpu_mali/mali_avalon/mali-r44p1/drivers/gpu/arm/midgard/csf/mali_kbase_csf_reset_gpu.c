@@ -223,6 +223,7 @@ static void kbase_csf_reset_end_hw_access(struct kbase_device *kbdev,
 			   KBASE_CSF_RESET_GPU_NOT_PENDING);
 	} else {
 		dev_err(kbdev->dev, "Reset failed to complete");
+		BUG_ON(1);
 		atomic_set(&kbdev->csf.reset.state, KBASE_CSF_RESET_GPU_FAILED);
 	}
 

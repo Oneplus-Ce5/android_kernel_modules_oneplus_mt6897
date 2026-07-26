@@ -162,8 +162,10 @@ bool g_dp_support;
 EXPORT_SYMBOL(g_dp_support);
 char lcm_version[32] = "\0";
 char lcm_manufacture[32] = "\0";
+char display_brightness_time[32] = "\0";
 EXPORT_SYMBOL(lcm_version);
 EXPORT_SYMBOL(lcm_manufacture);
+EXPORT_SYMBOL(display_brightness_time);
 
 bool oplus_hbm_max_en;
 EXPORT_SYMBOL(oplus_hbm_max_en);
@@ -703,6 +705,7 @@ int panel_serial_number_read(struct drm_crtc *crtc, char cmd, int num)
 		} else if (!strcmp(panel_name, "oplus21135_tm_nt37705_fhd_dsi_cmd")
 		|| !strcmp(panel_name, "ac164_p_7_a0001_cmd_panel")
 		|| !strcmp(panel_name, "ac164_p_3_a0001_cmd_panel")
+		|| !strcmp(panel_name, "ae174_p_1_a0037_cmd_panel")
 		|| !strcmp(panel_name, "ac158_p_7_a0001_cmd_panel")) {
 			panel_serial_info.reg_index = 0;
 			panel_serial_info.year      = ((para[panel_serial_info.reg_index] & 0xF0) >> 4) + 10;
@@ -1359,9 +1362,9 @@ static ssize_t oplus_display_set_CABC(struct kobject *obj,
 		disp_aal_set_dre_en(comp, 0);
 		printk("%s disable dre\n", __func__);
 	}
-	if (panel_is_dunhuang()) {
-		oplus_mtk_drm_setcabc(crtc, cabc_true_mode);
-	}
+
+	oplus_mtk_drm_setcabc(crtc, cabc_true_mode);
+
 	if (cabc_true_mode != cabc_back_flag) cabc_true_mode = cabc_back_flag;
 
 	return num;

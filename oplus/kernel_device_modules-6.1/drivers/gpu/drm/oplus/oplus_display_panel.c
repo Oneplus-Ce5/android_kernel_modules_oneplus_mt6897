@@ -37,6 +37,7 @@ extern int oplus_display_get_brightness(void *buf);
 extern int oplus_display_panel_set_cabc(void *buf);
 extern int oplus_display_panel_get_cabc(void *buf);
 extern int oplus_display_panel_get_panel_bpp(void *buf);
+extern int oplus_display_panel_get_iris_loopback_status(void *buf);
 extern int oplus_display_panel_set_esd(void *buf);
 extern int oplus_display_panel_get_esd(void *buf);
 extern int oplus_display_set_mtk_loglevel(void *buf);
@@ -58,6 +59,7 @@ extern int oplus_display_panel_get_hbm_max(void *data);
 extern int oplus_display_panel_get_max_dbv(void *data);
 extern int oplus_display_panel_set_pwm_pulse(void *data);
 extern int oplus_display_panel_get_pwm_pulse(void *data);
+extern int oplus_display_get_brightness_time(void *data);
 
 static const struct panel_ioctl_desc panel_ioctls[] = {
 	PANEL_IOCTL_DEF(PANEL_IOCTL_SET_POWER, oplus_display_panel_set_pwr),
@@ -119,6 +121,7 @@ static const struct panel_ioctl_desc panel_ioctls[] = {
 	PANEL_IOCTL_DEF(PANEL_IOCTL_SET_DRE_STATUS, oplus_display_panel_set_cabc),
 	PANEL_IOCTL_DEF(PANEL_IOCTL_GET_DRE_STATUS, oplus_display_panel_get_cabc),
 	PANEL_IOCTL_DEF(PANEL_IOCTL_GET_PANEL_BPP, oplus_display_panel_get_panel_bpp),
+	PANEL_IOCTL_DEF(PANEL_IOCTL_GET_IRIS_LOOP_STATUS, oplus_display_panel_get_iris_loopback_status),
 	PANEL_IOCTL_DEF(PANEL_IOCTL_SET_PQ_TRIGGER, oplus_display_panel_set_pq_trigger),
 	PANEL_IOCTL_DEF(PANEL_IOCTL_GET_PQ_TRIGGER, oplus_display_panel_get_pq_trigger),
 	PANEL_IOCTL_DEF(PANEL_IOCTL_SET_FP_TYPE, oplus_ofp_set_fp_type),
@@ -135,6 +138,7 @@ static const struct panel_ioctl_desc panel_ioctls[] = {
 	PANEL_IOCTL_DEF(PANEL_IOCTL_GET_DYNAMIC_TE, oplus_adfr_get_test_te),
 	PANEL_IOCTL_DEF(PANEL_IOCTL_SET_LONGRUI_AOD, oplus_ofp_set_longrui_aod_mode),
 	PANEL_IOCTL_DEF(PANEL_IOCTL_GET_LONGRUI_AOD, oplus_ofp_get_longrui_aod_config),
+	PANEL_IOCTL_DEF(PANEL_IOCTL_GET_BRIGHTNESS_TIME, oplus_display_get_brightness_time),
 };
 
 static int panel_open(struct inode *inode, struct file *filp)

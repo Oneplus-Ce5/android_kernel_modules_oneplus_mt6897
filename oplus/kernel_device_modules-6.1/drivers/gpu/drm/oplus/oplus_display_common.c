@@ -15,6 +15,10 @@
 #include "oplus_display_trace.h"
 #include "mtk_drm_mmp.h"
 
+#if defined(CONFIG_PXLW_IRIS)
+#include "pw_iris_loop_back.h"
+#endif
+
 #ifdef OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT
 #include "oplus_display_onscreenfingerprint.h"
 #endif /* OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT */
@@ -50,6 +54,8 @@ int exit_dc_flag = 0;
 EXPORT_SYMBOL(exit_dc_flag);
 int ffl_backlight_backup = 0;
 EXPORT_SYMBOL(ffl_backlight_backup);
+char brightness_time[32] = {0};
+EXPORT_SYMBOL(brightness_time);
 
 extern unsigned int cabc_mode;
 extern unsigned int cabc_true_mode;
@@ -71,6 +77,7 @@ extern bool pq_trigger;
 extern unsigned int get_project(void);
 extern char lcm_version[32];
 extern char lcm_manufacture[32];
+extern char display_brightness_time[32];
 extern bool oplus_hbm_max_en;
 extern unsigned long long oplus_last_te_time;
 DEFINE_MUTEX(oplus_seed_lock);
@@ -302,15 +309,24 @@ int oplus_display_panel_set_cabc(void *buf)
 		disp_aal_set_dre_en(comp, 0);
 		printk("%s disable dre\n", __func__);
 	}
-	if (panel_is_dunhuang()) {
-		oplus_mtk_drm_setcabc(crtc, cabc_true_mode);
-	}
+
+	oplus_mtk_drm_setcabc(crtc, cabc_true_mode);
+
 	if (cabc_true_mode != cabc_back_flag) {
 		cabc_true_mode = cabc_back_flag;
 	}
 	return 0;
 }
 
+int oplus_display_panel_get_iris_loopback_status(void *buf)
+{
+#if defined(CONFIG_PXLW_IRIS)
+	uint32_t *status = buf;
+
+	*status = iris_loop_back_validate();
+#endif
+	return 0;
+}
 
 
 int oplus_display_panel_get_closebl_flag(void *buf)
@@ -393,6 +409,35 @@ int oplus_display_panel_get_vendor(void *buf)
                sizeof(lcm_manufacture) >= 31?31:(sizeof(lcm_manufacture)+1));
 	}
 
+	return 0;
+}
+
+int oplus_display_get_brightness_time(void *data) {
+	struct drm_crtc *crtc;
+	struct mtk_drm_crtc *mtk_crtc;
+	struct drm_device *ddev = get_drm_device();
+	struct panel_brightness_time *p_time = data;
+
+	crtc = list_first_entry(&(ddev)->mode_config.crtc_list,
+			typeof(*crtc), head);
+	if (!crtc) {
+		pr_err("find crtc fail, p_time=%p\n", p_time);
+		return -EINVAL;
+	}
+
+	mtk_crtc = to_mtk_crtc(crtc);
+	if (!mtk_crtc || !mtk_crtc->panel_ext || !mtk_crtc->panel_ext->params) {
+		pr_err("falied to get crtc info\n");
+		return -EINVAL;
+	}
+	if (!strcmp(display_brightness_time, "")) {
+		memcpy(p_time->brightness_time, brightness_time,
+				sizeof(brightness_time) >= 31?31:(sizeof(brightness_time)+1));
+	} else {
+		memcpy(p_time->brightness_time, display_brightness_time,
+				sizeof(display_brightness_time) >= 31?31:(sizeof(display_brightness_time)+1));
+	}
+	pr_info("get brightness time: brightness_time[%s]\n", p_time->brightness_time);
 	return 0;
 }
 

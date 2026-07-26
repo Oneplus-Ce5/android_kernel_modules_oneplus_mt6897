@@ -2,7 +2,7 @@
 /*
  * Copyright (C) 2022-2023 Oplus. All rights reserved.
  */
-#define pr_fmt(fmt) "[sc6607]:%s: " fmt, __func__
+#define pr_fmt(fmt) "[sc6607]:[%s][%d]: " fmt, __func__, __LINE__
 
 #include <linux/gpio.h>
 #include <linux/i2c.h>
@@ -44,7 +44,7 @@
 #define ERR_MSG_BUF		PAGE_SIZE
 
 struct sc6607 {
-	u8 chip_id;
+	s32 chip_id;
 	bool error_reported;
 	bool vac_support;
 	bool work_start;
@@ -92,6 +92,9 @@ static const struct regmap_config sc6607_regmap_cfg = {
 	.reg_bits = 8,
 	.val_bits = 8,
 };
+
+static int sc6607_cp_set_sstimeout_ucp_enable(struct oplus_chg_ic_dev *ic_dev, bool enable);
+static int sc6607_voocphy_set_sstimeout_ucp_enable(struct oplus_voocphy_manager *chip, bool enable);
 
 static int sc6607_field_read(struct sc6607 *chip, enum sc6607_fields field_id, u8 *data)
 {
@@ -313,6 +316,24 @@ static s32 sc6607_voocphy_write_word(struct i2c_client *client, u8 reg, u16 val)
 	return 0;
 }
 
+static int oplus_voocphy_get_fastchg_commu_ing(void)
+{
+	int fastchg_commu_ing = 0;
+	struct oplus_mms *vooc_topic;
+	union mms_msg_data data = { 0 };
+	int rc;
+
+	vooc_topic = oplus_mms_get_by_name("vooc");
+	if (!vooc_topic)
+		return 0;
+
+	rc = oplus_mms_get_item_data(vooc_topic, VOOC_ITEM_FASTCHG_COMMU_ING, &data, true);
+	if (!rc)
+		fastchg_commu_ing = data.intval;
+
+	return fastchg_commu_ing;
+}
+
 static const u32 sy6607_adc_step[] = {
 	2500, 3750, 5000, 1250, 1250, 1220, 1250, 9766, 9766, 5, 156,
 };
@@ -345,6 +366,7 @@ static int sc6607_hk_get_adc(struct sc6607 *chip, enum SC6607_ADC_MODULE id)
 	u32 reg = SC6607_REG_HK_IBUS_ADC + id * SC6607_ADC_REG_STEP;
 	u8 val[2] = { 0 };
 	u64 ret;
+	int rc = 0;
 	u8 adc_open = 0;
 
 	if (!chip)
@@ -358,10 +380,10 @@ static int sc6607_hk_get_adc(struct sc6607 *chip, enum SC6607_ADC_MODULE id)
 
 	mutex_lock(&chip->adc_read_lock);
 	sc6607_field_write(chip, F_ADC_FREEZE, 1);
-	ret = sc6607_bulk_read(chip, reg, val, sizeof(val));
+	rc = sc6607_bulk_read(chip, reg, val, sizeof(val));
 	sc6607_field_write(chip, F_ADC_FREEZE, 0);
 	mutex_unlock(&chip->adc_read_lock);
-	if (ret < 0) {
+	if (rc < 0) {
 		return -EINVAL;
 	}
 	ret = val[1] + (val[0] << 8);
@@ -370,35 +392,19 @@ static int sc6607_hk_get_adc(struct sc6607 *chip, enum SC6607_ADC_MODULE id)
 	}  else {
 		ret *= sy6607_adc_step[id];
 	}
-	return ret;
+	return (int)ret;
 }
 
 static int sc6607_adc_read_ibus(struct sc6607 *chip)
 {
 	int ibus = 0;
-	int slave_ibus = 0;
-	int ibus_devation = 0;
-	bool reset_read_ibus = false;
 
 	if (!chip || !chip->voocphy)
 		return -EINVAL;
 
-	ibus = chip->voocphy->master_cp_ichg;
-	if (chip->voocphy->voocphy_dual_cp_support) {
-		slave_ibus = chip->voocphy->slave_cp_ichg;
-		ibus_devation = abs(ibus - slave_ibus);
-		if (ibus_devation > chip->voocphy->cp_ibus_devation)
-			reset_read_ibus = true;
-	}
-
-	if (chip->voocphy->fastchg_commu_ing && !reset_read_ibus) {
-		chg_info("svooc in communication\n");
-		return ibus;
-	} else {
-		ibus = sc6607_hk_get_adc(chip, SC6607_ADC_IBUS);
-		ibus /= SC6607_UA_PER_MA;
-		return ibus;
-	}
+	ibus = sc6607_hk_get_adc(chip, SC6607_ADC_IBUS);
+	ibus /= SC6607_UA_PER_MA;
+	return ibus;
 }
 
 static int sc6607_adc_read_vbus_volt(struct sc6607 *chip)
@@ -408,7 +414,7 @@ static int sc6607_adc_read_vbus_volt(struct sc6607 *chip)
 	if (!chip || !chip->voocphy)
 		return -EINVAL;
 
-	if (chip->voocphy != NULL && chip->voocphy->fastchg_commu_ing) {
+	if (oplus_voocphy_get_fastchg_commu_ing()) {
 		chg_info("svooc in communication\n");
 		return chip->voocphy ->cp_vbus;
 	}
@@ -423,6 +429,11 @@ static int sc6607_adc_read_vac(struct sc6607 *chip)
 	int vac_vol = 0;
 	if (!chip)
 		return -EINVAL;
+
+	if (chip->voocphy && oplus_voocphy_get_fastchg_commu_ing()) {
+		chg_info("svooc in communication\n");
+		return chip->voocphy->cp_vac;
+	}
 
 	vac_vol = sc6607_hk_get_adc(chip, SC6607_ADC_VAC);
 	vac_vol /= SC6607_UV_PER_MV;
@@ -555,11 +566,27 @@ static int sc6607_voocphy_get_cp_ichg(struct oplus_voocphy_manager *voocphy)
 	int cp_ichg = 0;
 	u8 cp_enable = 0;
 	struct sc6607 *chip;
+	bool reset_read_ibus = false;
+	int ibus_devation = 0;
+	int slave_ibus = 0;
 
 	if (!voocphy || !voocphy->priv_data)
 		return 0;
 
 	chip = voocphy->priv_data;
+
+	if (voocphy->voocphy_dual_cp_support) {
+		slave_ibus = voocphy->slave_cp_ichg;
+		ibus_devation = abs(voocphy->cp_ichg - slave_ibus);
+		if (ibus_devation > voocphy->cp_ibus_devation) {
+			chg_info("ibus_devation is %d\n" , ibus_devation);
+			reset_read_ibus = true;
+		}
+	}
+	if (oplus_voocphy_get_fastchg_commu_ing() && !reset_read_ibus) {
+		chg_info("svooc in communication\n");
+		return voocphy->cp_ichg;
+	}
 
 	sc6607_voocphy_get_chg_enable(voocphy, &cp_enable);
 
@@ -660,7 +687,7 @@ static int sc6607_adc_read_vbat(struct sc6607 *chip)
 	if (!chip || !chip->voocphy)
 		return -EINVAL;
 
-	if (chip->voocphy->fastchg_commu_ing) {
+	if (oplus_voocphy_get_fastchg_commu_ing()) {
 		chg_info("svooc in communication\n");
 		return chip->voocphy->cp_vbat;
 	}
@@ -734,7 +761,6 @@ static int sc6607_voocphy_set_chg_enable(struct oplus_voocphy_manager *voocphy, 
 	else
 		ret = sc6607_field_write(chip, F_CP_EN, false);
 	sc6607_voocphy_read_byte(voocphy->client, SC6607_REG_CP_CTRL, &data); /*performance mode , CP mode*/
-
 	return 0;
 }
 
@@ -860,7 +886,7 @@ static int sc6607_voocphy_reset_voocphy(struct oplus_voocphy_manager *voocphy)
 	sc6607_voocphy_write_word(voocphy->client, SC6607_REG_PREDATA_VALUE, 0x0);
 	sc6607_set_charge_watchdog_timer(chip, 0);
 	sc6607_field_write(chip, F_PERFORMANCE_EN, 0);
-
+	sc6607_voocphy_set_sstimeout_ucp_enable(voocphy, true);
 	return VOOCPHY_SUCCESS;
 }
 
@@ -902,7 +928,6 @@ static int sc6607_voocphy_init_device(struct oplus_voocphy_manager *voocphy)
 	sc6607_voocphy_write_byte(voocphy->client, SC6607_REG_DP_HOLD_TIME, 0x60); /*dp hold time to endtime*/
 	sc6607_voocphy_write_byte(voocphy->client, SC6607_REG_CP_INT_MASK, 0x37);
 	/*close ucp rising int,change to bit1 bit2 bit4 bit5 1 mask ucp/adc rising int*/
-
 	return 0;
 }
 
@@ -970,10 +995,11 @@ static int sc6607_voocphy_svooc_hw_setting(struct oplus_voocphy_manager *voocphy
 	ret = sc6607_field_write(chip, F_IBUS_OCP, reg_data); /*IBUS_OCP_UCP:4.25A*/
 	ret = sc6607_set_charge_watchdog_timer(chip, 1000);
 	ret = sc6607_field_write(chip, F_MODE, 0x0);
-	ret = sc6607_field_write(chip, F_PMID2OUT_OVP, 0x05);
+	ret = sc6607_field_write(chip, F_PMID2OUT_OVP, 0x07);
 	ret = sc6607_field_write(chip, F_CHG_EN, true);
 	ret = sc6607_field_write(chip, F_PERFORMANCE_EN, true);
 	sc6607_voocphy_read_byte(voocphy->client, SC6607_REG_CP_CTRL, &data);
+	sc6607_voocphy_set_sstimeout_ucp_enable(voocphy, false);
 	chg_info("data:0x%x\n", data);
 
 	return 0;
@@ -1000,7 +1026,7 @@ static int sc6607_voocphy_vooc_hw_setting(struct oplus_voocphy_manager *voocphy)
 	ret = sc6607_field_write(chip, F_MODE, 0x1);
 	ret = sc6607_field_write(chip, F_CHG_EN, true);
 	ret = sc6607_field_write(chip, F_PERFORMANCE_EN, true);
-
+	sc6607_voocphy_set_sstimeout_ucp_enable(voocphy, false);
 	return 0;
 }
 
@@ -1147,6 +1173,25 @@ static bool sc6607_voocphy_check_cp_int_happened(struct oplus_voocphy_manager *v
 	return false;
 }
 
+static int sc6607_voocphy_set_sstimeout_ucp_enable(struct oplus_voocphy_manager *chip, bool enable)
+{
+	int rc = 0;
+	struct sc6607 *dev;
+	dev = chip->priv_data;
+
+	if (!chip->fcl_support)
+		return -EINVAL;
+
+	if (!dev) {
+		chg_err("sc6607 chip is NULL\n");
+		return -ENODEV;
+	}
+
+	rc = sc6607_cp_set_sstimeout_ucp_enable(dev->cp_ic, enable);
+
+	return rc;
+}
+
 static struct oplus_voocphy_operations sc6607_voocphy_ops = {
 	.hardware_init = sc6607_voocphy_hardware_init,
 	.hw_setting = sc6607_voocphy_hw_setting,
@@ -1171,6 +1216,7 @@ static struct oplus_voocphy_operations sc6607_voocphy_ops = {
 	.get_voocphy_enable = sc6607_get_voocphy_enable,
 	.dump_voocphy_reg = sc6607_voocphy_dump_reg_in_err_issue,
 	.check_cp_int_happened = sc6607_voocphy_check_cp_int_happened,
+	.set_sstimeout_ucp_enable = sc6607_voocphy_set_sstimeout_ucp_enable,
 };
 
 static int sc6607_voocphy_charger_choose(struct oplus_voocphy_manager *voocphy)
@@ -1712,6 +1758,38 @@ static int sc6607_cp_set_work_start(struct oplus_chg_ic_dev *ic_dev, bool start)
 	return 0;
 }
 
+static int sc6607_cp_set_sstimeout_ucp_enable(struct oplus_chg_ic_dev *ic_dev, bool enable)
+{
+	struct sc6607 *chip;
+	int ret;
+	u8 reg_data;
+
+	if (ic_dev == NULL) {
+		chg_err("oplus_chg_ic_dev is NULL");
+		return -ENODEV;
+	}
+	chip = oplus_chg_ic_get_priv_data(ic_dev);
+
+	ret = sc6607_voocphy_read_byte(chip->client, SC6607_REG_CP_CTRL_2, &reg_data);
+	if ((enable && !(reg_data & SC6607_VOOCPHY_IBUS_UCP_DIS_MASK)) ||
+	     (!enable && (reg_data & SC6607_VOOCPHY_IBUS_UCP_DIS_MASK)))
+		return 0;
+
+	if (enable && (reg_data & SC6607_VOOCPHY_IBUS_UCP_DIS_MASK)) {
+		ret = sc6607_field_write(chip, F_IBUS_UCP_DIS, false);
+		ret = sc6607_field_write(chip, F_SS_TIMEOUT, SC6607_VOOCPHY_SS_TIMEOUT_10S);
+	} else {
+		ret = sc6607_field_write(chip, F_IBUS_UCP_DIS, true);
+		ret = sc6607_field_write(chip, F_SS_TIMEOUT, SC6607_VOOCPHY_SS_TIMEOUT_DISABLE);
+	}
+
+	sc6607_voocphy_read_byte(chip->client, SC6607_REG_CP_CTRL_2, &reg_data);
+
+	chg_info("%s %s SC6607_REG_65 = 0x%0x\n", chip->dev->of_node->name, enable ? "enable" : "disable", reg_data);
+
+	return 0;
+}
+
 static int sc6607_cp_get_work_status(struct oplus_chg_ic_dev *ic_dev, bool *start)
 {
 	struct sc6607 *chip;
@@ -1731,6 +1809,26 @@ static int sc6607_cp_get_work_status(struct oplus_chg_ic_dev *ic_dev, bool *star
 	}
 
 	*start = data & BIT(0);
+
+	return 0;
+}
+
+static int sc6607_cp_adc_enable(struct oplus_chg_ic_dev *ic_dev, bool en)
+{
+	struct sc6607 *chip;
+	int rc;
+
+	if (ic_dev == NULL) {
+		chg_err("oplus_chg_ic_dev is NULL");
+		return -ENODEV;
+	}
+	chip = oplus_chg_ic_get_priv_data(ic_dev);
+
+	rc = sc6607_field_write(chip, F_ADC_EN, en);
+	if (rc < 0) {
+		chg_err("read F_ADC_EN error, rc=%d\n", rc);
+		return rc;
+	}
 
 	return 0;
 }
@@ -1853,6 +1951,9 @@ static void *sc6607_cp_get_func(struct oplus_chg_ic_dev *ic_dev, enum oplus_chg_
 	case OPLUS_IC_FUNC_CP_GET_WORK_STATUS:
 		func = OPLUS_CHG_IC_FUNC_CHECK(OPLUS_IC_FUNC_CP_GET_WORK_STATUS, sc6607_cp_get_work_status);
 		break;
+	case OPLUS_IC_FUNC_CP_SET_ADC_ENABLE:
+		func = OPLUS_CHG_IC_FUNC_CHECK(OPLUS_IC_FUNC_CP_SET_ADC_ENABLE, sc6607_cp_adc_enable);
+		break;
 	case OPLUS_IC_FUNC_CP_WATCHDOG_RESET:
 		func = OPLUS_CHG_IC_FUNC_CHECK(OPLUS_IC_FUNC_CP_WATCHDOG_RESET, sc6607_cp_watchdog_reset);
 		break;
@@ -1861,6 +1962,9 @@ static void *sc6607_cp_get_func(struct oplus_chg_ic_dev *ic_dev, enum oplus_chg_
 		break;
 	case OPLUS_IC_FUNC_CP_SET_UCP_DISABLE:
 		func = OPLUS_CHG_IC_FUNC_CHECK(OPLUS_IC_FUNC_CP_SET_UCP_DISABLE, sc6607_cp_set_ucp_disable);
+		break;
+	case OPLUS_IC_FUNC_CP_SET_SSTIMEOUT_UCP_ENABLE:
+		func = OPLUS_CHG_IC_FUNC_CHECK(OPLUS_IC_FUNC_CP_SET_SSTIMEOUT_UCP_ENABLE, sc6607_cp_set_sstimeout_ucp_enable);
 		break;
 	default:
 		chg_err("this func(=%d) is not supported\n", func_id);
@@ -2145,7 +2249,7 @@ static void sc6607_subscribe_error_topic(struct oplus_mms *topic, void *prv_data
 
 static int sc6607_check_device_id(struct sc6607 *chip)
 {
-	u8 chip_id;
+	s32 chip_id;
 
 	if (!chip)
 		return -EINVAL;

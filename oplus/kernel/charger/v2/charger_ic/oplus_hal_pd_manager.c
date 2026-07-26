@@ -34,6 +34,8 @@
 #define MICRO_5V 			5000
 #define DELAY_TIME			100
 #define MAX_PD_INPUT_CURRENT		2000
+#define VBUS_5V			5000
+#define VBUS_9V			9000
 
 enum dr {
 	DR_IDLE,
@@ -152,8 +154,19 @@ static void tcpc_set_voltage_max_and_min(struct pd_manager_chip *chip, int max, 
 
 static void tcpc_set_current_max(struct pd_manager_chip *chip, int max)
 {
-	if (chip->current_max_ma == max)
+	struct votable *icl_votable;
+	int icl_tmp_ma = 0;
+
+	icl_votable = find_votable("WIRED_ICL");
+	if (!icl_votable)
+		chg_err("WIRED_ICL votable not found\n");
+	else
+		icl_tmp_ma = get_client_vote_locked(icl_votable, MAX_VOTER);
+
+	if (chip->current_max_ma == max && icl_tmp_ma <= max && icl_tmp_ma > 0) {
+		chg_info("current_max_ma = %d\n", icl_tmp_ma);
 		return;
+	}
 	chg_info("current_max_ma = %d\n", max);
 	chip->current_max_ma = max;
 	oplus_chg_ic_virq_trigger(chip->ic_dev, OPLUS_IC_VIRQ_CURRENT_CHANGED);
@@ -683,6 +696,9 @@ static int pd_tcp_notifier_call(struct notifier_block *nb, unsigned long event,
 	bool hard_reset;
 	bool first_boot = false;
 
+	if (IS_ERR_OR_NULL(chip) || IS_ERR_OR_NULL(chip->ic_dev))
+		return NOTIFY_OK;
+
 	switch (event) {
 	case TCP_NOTIFY_SINK_VBUS:
 		chip->sink_mv_new = noti->vbus_state.mv;
@@ -982,6 +998,11 @@ static int pd_tcp_notifier_call(struct notifier_block *nb, unsigned long event,
 		}
 		/* smblib_set_prop(chip, POWER_SUPPLY_PROP_PD_IN_HARD_RESET, &val); */
 		break;
+#if defined(CONFIG_OPLUS_CHARGER_MTK) || IS_ENABLED(CONFIG_OPLUS_PD_EXT_SUPPORT)
+	case TCP_NOTIFY_WD0_STATE:
+		oplus_chg_ic_virq_trigger(chip->ic_dev, OPLUS_IC_VIRQ_CC_DETECT);
+		break;
+#endif
 	default:
 		break;
 	}
@@ -1253,6 +1274,16 @@ static int oplus_pdc_setup(struct pd_manager_chip *chip, int *vbus_mv, int *ibus
 	int ibus_ma_t = 0;
 	struct tcpc_device *tcpc = chip->tcpc;
 
+	if (*vbus_mv == VBUS_5V)
+		ret = tcpm_set_pd_charging_policy(tcpc, DPM_CHARGING_POLICY_VSAFE5V, NULL);
+	else
+		ret = tcpm_set_pd_charging_policy(tcpc, DPM_CHARGING_POLICY_MAX_POWER_LVIC, NULL);
+
+	if (ret != TCPM_SUCCESS) {
+		chg_err("tcpm_set_apdo_charging_policy fail\n");
+		return -EINVAL;
+	}
+
 	ret = tcpm_dpm_pd_request(tcpc, *vbus_mv, *ibus_ma, NULL);
 	if (ret != TCPM_SUCCESS) {
 		chg_err("tcpm_dpm_pd_request fail, rc=%d\n", ret);
@@ -1319,18 +1350,19 @@ static int oplus_pdo_select(struct pd_manager_chip *chip, int vbus_mv, int ibus_
 					ibus = pd_cap.ma[i];
 					if (ibus > ibus_ma)
 						ibus = ibus_ma;
-					break;
+					goto out;
 				}
 				chg_info("%d mv:[%d,%d] type:%d %d\n", i,
 					 pd_cap.min_mv[i], pd_cap.max_mv[i],
 					 pd_cap.ma[i], pd_cap.type[i]);
 			}
+			return -EINVAL;
 		}
 	} else {
 		vbus = 5000;
 		ibus = 2000;
 	}
-
+out:
 	return oplus_pdc_setup(chip, &vbus, &ibus);
 }
 
@@ -1436,10 +1468,6 @@ static int pd_manager_set_pd_config(struct oplus_chg_ic_dev *ic_dev, u32 pdo)
 	chip = oplus_chg_ic_get_drvdata(ic_dev);
 
 	pd_manager_suspend_charger(true);
-	rc = tcpm_set_pd_charging_policy(chip->tcpc, DPM_CHARGING_POLICY_MAX_POWER_LVIC, NULL);
-	if (rc != TCPM_SUCCESS)
-		chg_err("tcpm_set_pd_charging_policy fail\n");
-
 	switch (PD_SRC_PDO_TYPE(pdo)) {
 	case PD_SRC_PDO_TYPE_FIXED:
 		vol_mv = PD_SRC_PDO_FIXED_VOLTAGE(pdo) * 50;
@@ -1499,13 +1527,16 @@ static int pd_manager_get_typec_role(struct oplus_chg_ic_dev *ic_dev,
 				     enum oplus_chg_typec_port_role_type *mode)
 {
 	struct pd_manager_chip *chip;
+	uint8_t typec_role;
 
 	if (ic_dev == NULL) {
 		chg_err("ic_dev is NULL");
 		return -ENODEV;
 	}
 	chip = oplus_chg_ic_get_drvdata(ic_dev);
-	switch(chip->tcpc->typec_role) {
+	typec_role = tcpm_inquire_typec_role(chip->tcpc);
+	chg_info("typec_role is %d", typec_role);
+	switch(typec_role) {
 	case TYPEC_ROLE_SNK:
 		*mode = TYPEC_PORT_ROLE_SNK;
 		break;
@@ -1542,7 +1573,12 @@ static int pd_manager_set_typec_mode(struct oplus_chg_ic_dev *ic_dev,
 		chg_err("ic_dev is NULL");
 		return -ENODEV;
 	}
+
 	chip = oplus_chg_ic_get_drvdata(ic_dev);
+	if (!chip || !chip->tcpc) {
+		chg_err("chip or chip->tcpc is null\n");
+		return  -ENODEV;
+	}
 
 	switch(mode) {
 	case TYPEC_PORT_ROLE_DRP:
@@ -1637,7 +1673,7 @@ static int pd_manager_bc12_completed(struct oplus_chg_ic_dev *ic_dev)
 
 	if (first_boot) {
 		first_boot = false;
-		oplus_mms_get_item_data(chip->wired_topic, WIRED_ITEM_CHG_TYPE,
+		oplus_mms_get_item_data(chip->wired_topic, WIRED_ITEM_REAL_CHG_TYPE,
 					&data, true);
 		chip->chg_type = data.intval;
 		chg_info("chg_type=%s\n", oplus_wired_get_chg_type_str(chip->chg_type));
@@ -1696,6 +1732,10 @@ static int pd_manager_get_data_role(struct oplus_chg_ic_dev *ic_dev, int *role)
 		return -ENODEV;
 	}
 	chip = oplus_chg_ic_get_drvdata(ic_dev);
+	if (!chip) {
+		chg_err("chip is null\n");
+		return  -ENODEV;
+	}
 
 	*role = chip->data_role;
 
@@ -1716,14 +1756,7 @@ static int oplus_chg_set_fixed_pd_config(struct oplus_chg_ic_dev *ic_dev, int vo
 	if (curr_ma >= MAX_PD_INPUT_CURRENT)
 		curr_ma = MAX_PD_INPUT_CURRENT;
 	pd_manager_suspend_charger(true);
-	rc = tcpm_set_pd_charging_policy(chip->tcpc, DPM_CHARGING_POLICY_MAX_POWER_LVIC, NULL);
-	if (rc != TCPM_SUCCESS)
-		chg_err("tcpm_set_pd_charging_policy fail\n");
-
-	rc = tcpm_dpm_pd_request(chip->tcpc, vol_mv, curr_ma, NULL);
-	if (rc != TCPM_SUCCESS)
-		chg_err("tcpm_dpm_pd_request fail\n");
-
+	oplus_pdc_setup(chip, &vol_mv, &curr_ma);
 	msleep(DELAY_TIME);
 	pd_manager_suspend_charger(false);
 	return rc;
@@ -1874,6 +1907,7 @@ static void *oplus_chg_get_func(struct oplus_chg_ic_dev *ic_dev,
 struct oplus_chg_ic_virq pd_manager_virq_table[] = {
 	{ .virq_id = OPLUS_IC_VIRQ_ERR },
 	{ .virq_id = OPLUS_IC_VIRQ_CHG_TYPE_CHANGE },
+	{ .virq_id = OPLUS_IC_VIRQ_CC_DETECT },
 	{ .virq_id = OPLUS_IC_VIRQ_SVID },
 	{ .virq_id = OPLUS_IC_VIRQ_VOLTAGE_CHANGED },
 	{ .virq_id = OPLUS_IC_VIRQ_CURRENT_CHANGED },
@@ -2052,13 +2086,22 @@ err_init_extcon:
 	return ret;
 }
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+static void oplus_pd_manager_remove(struct platform_device *pdev)
+#else
 static int oplus_pd_manager_remove(struct platform_device *pdev)
+#endif
 {
 	int ret = 0;
 	struct pd_manager_chip *chip = platform_get_drvdata(pdev);
 
-	if (!chip)
+	if (!chip) {
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 		return -EINVAL;
+#else
+		return;
+#endif
+	}
 
 	if (!IS_ERR_OR_NULL(chip->wired_subs))
 		oplus_mms_unsubscribe(chip->wired_subs);
@@ -2073,7 +2116,9 @@ static int oplus_pd_manager_remove(struct platform_device *pdev)
 		power_supply_put(chip->usb_psy);
 #endif /* (LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 0)) */
 
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 	return ret;
+#endif
 }
 
 static const struct of_device_id oplus_pd_manager_of_match[] = {
